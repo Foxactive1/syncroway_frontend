@@ -330,6 +330,20 @@ export const api = {
       body: { cpf_cnpj },
     }),
 
+  // Checkout PIX único: aceita vários pedidos do mesmo cliente.
+  createConsolidatedCheckout: (order_ids, cpf_cnpj) =>
+    request("/payments/checkouts", {
+      method: "POST",
+      auth: true,
+      body: { order_ids, cpf_cnpj },
+    }),
+
+  consolidatedCheckout: (id) =>
+    request(`/payments/checkouts/${id}`, { auth: true }),
+
+  consolidatedPix: (id) =>
+    request(`/payments/checkouts/${id}/pix`, { auth: true }),
+
   payment: (id) => request(`/payments/orders/${id}`, { auth: true }),
   pix: (id) => request(`/payments/orders/${id}/pix`, { auth: true }),
 
