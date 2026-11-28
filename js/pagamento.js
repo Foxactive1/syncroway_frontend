@@ -238,6 +238,7 @@ async function renderOrder(id, suppressIndividualPayment = false) {
         <input id="sw-cpf-${order.id}" class="form-control mb-2" name="cpf" inputmode="numeric" autocomplete="off" required maxlength="18" placeholder="Usado pelo gateway; não salvo neste navegador">
         <button class="btn btn-primary" type="submit">${order.payment_method === "card_online" ? "Gerar link para pagar com cartão" : "Gerar cobrança Pix"}</button>
       </form>` : ""}
+    ${order.payment_method === "card_online" ? '<p class="small text-muted mt-2 mb-0">Os dados do cartão serão informados somente na página segura do Asaas. Não digitamos nem armazenamos dados do cartão nesta loja.</p>' : ""}
     <div data-qr class="mt-3"></div>
     <div class="d-flex gap-2 mt-3 flex-wrap">
       <button class="btn btn-outline-primary" type="button" data-refresh>Atualizar status</button>
@@ -313,7 +314,7 @@ async function load() {
       results.push(renderConsolidatedPixForm(orders));
     }
 
-    const suppressIndividual = allPix;
+    const suppressIndividual = allPix && (Boolean(checkoutId) || allPending);
     const orderResults = await Promise.all(orders.map(async (order) => {
       try { return await renderOrder(order.id, suppressIndividual); }
       catch (error) {
