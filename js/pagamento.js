@@ -138,6 +138,11 @@ async function renderConsolidatedPix(orders) {
   const statusHost = panel.querySelector("[data-checkout-status]");
   const qrHost = panel.querySelector("[data-checkout-qr]");
   const checkout = await api.consolidatedCheckout(checkoutId);
+  const linkedIds = (checkout.orders || []).map((item) => Number(item.order_id)).sort((a, b) => a - b);
+  const requestedIds = orders.map((item) => Number(item.id)).sort((a, b) => a - b);
+  if (linkedIds.length !== requestedIds.length || linkedIds.some((id, index) => id !== requestedIds[index])) {
+    throw new Error("A cobrança não corresponde aos pedidos exibidos. Volte ao painel e abra o pagamento correto.");
+  }
   statusHost.innerHTML = alertBox(
     `Cobrança: ${GATEWAY_LABEL[checkout.state] || checkout.state} · Total: ${money(checkout.amount)}`,
     checkout.state === "paid" ? "success" : "info"
