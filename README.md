@@ -23,7 +23,7 @@ SYNCROWAY_API=https://seu-backend/api npm run build
 
 ## Pagamento
 
-Métodos disponíveis e frete vêm de `/api/public-config`. Cada loja gera um pedido. Pagamento online segue para `pagamento.html`, que gera a cobrança por ação do usuário, mostra QR Pix/fatura hospedada e consulta o estado confirmado por webhook. O painel permite retomar o pagamento ou cancelar pedido sem cobrança. Cobrança inconclusiva exige suporte; não é emitida outra automaticamente.
+Métodos disponíveis e frete vêm de `/api/public-config`. Cada loja gera um pedido. Para pedidos Pix, `pagamento.html` gera uma única cobrança consolidada, exibe QR Code e código copia e cola. Para cartão online, cada pedido gera uma cobrança `CREDIT_CARD` e abre a página hospedada do Asaas; os dados do cartão não passam pelo frontend. O status é atualizado após confirmação por webhook. O painel permite retomar o pagamento ou cancelar pedido sem cobrança. Cobrança inconclusiva exige suporte; não é emitida outra automaticamente.
 
 Sessão permanece em localStorage: CSP, escape de HTML e validação de URLs reduzem exposição, mas não equivalem a cookies HttpOnly. Uma futura mudança para cookies exige revisão conjunta de CORS/CSRF no backend.
 
