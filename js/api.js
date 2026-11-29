@@ -2,15 +2,18 @@
    SyncroWay — api.js
    Client HTTP + sessão + endpoints.
 
-   Correções em relação à versão anterior:
+   Correções e melhorias:
    • refreshSession só limpa sessão em 401/403 (5xx/timeout/
      HTML de proxy não deslogam mais o usuário)
    • refreshSession protege response.json() e valida access_token
      antes de salvar — evita gravar { } e entrar em loop 401
    • session.set/get/clear com try/catch + fallback em memória
-     (Safari privado / iframe sandbox / quota cheia)
-   • api.product(id) e api.service(id) adicionados — produto.js
-     para de baixar o catálogo inteiro por detalhe
+     (Safari privado / iframe sandbox / quota cheia) e limpeza
+     automática quando data é null/undefined
+   • ApiError com code opcional ("TIMEOUT" | "NETWORK_ERROR")
+     preservando (message, status) para compatibilidade total
+   • parse() lê error, message ou detail em respostas de erro
+   • api.product(id) e api.service(id) adicionados
    • api.logout com retry: false — evita rotacionar refresh_token
      e enviar o antigo no body
    ═══════════════════════════════════════════════════════════════ */
@@ -46,6 +49,10 @@ export const session = {
     return readStoredSession();
   },
   set(data) {
+    if (!data) {
+      this.clear();
+      return;
+    }
     memorySession = data;
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify(data));
@@ -89,10 +96,11 @@ export const session = {
 // ═══════════════════════════════════════════════════════════
 
 export class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, code = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -112,10 +120,12 @@ async function parse(response) {
   }
 
   if (!response.ok) {
-    throw new ApiError(
-      data?.error || `Falha na requisição (${response.status})`,
-      response.status
-    );
+    const message =
+      data?.error ||
+      data?.message ||
+      data?.detail ||
+      `Falha na requisição (${response.status})`;
+    throw new ApiError(message, response.status);
   }
 
   return data;
@@ -229,12 +239,16 @@ export async function request(
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch (error) {
-    const message =
-      error?.name === "AbortError"
-        ? "A API demorou demais para responder. Tente novamente."
-        : "Não foi possível falar com a API SyncroWay. " +
-          "Verifique se ela está online e liberada para este endereço.";
-    throw new ApiError(message, 0);
+    const isTimeout = error?.name === "AbortError";
+    const message = isTimeout
+      ? "A API demorou demais para responder. Tente novamente."
+      : "Não foi possível falar com a API SyncroWay. " +
+        "Verifique se ela está online e liberada para este endereço.";
+    throw new ApiError(
+      message,
+      0,
+      isTimeout ? "TIMEOUT" : "NETWORK_ERROR"
+    );
   }
 
   if (
@@ -296,9 +310,9 @@ export const api = {
   stores: (params = {}) => request(`/stores${withQuery(params)}`),
   store: (id) => request(`/stores/${id}`),
   products: (params = {}) => request(`/products${withQuery(params)}`),
-  product: (id) => request(`/products/${id}`),           // ← NOVO
+  product: (id) => request(`/products/${id}`),
   services: (params = {}) => request(`/services${withQuery(params)}`),
-  service: (id) => request(`/services/${id}`),           // ← NOVO
+  service: (id) => request(`/services/${id}`),
 
   // ─── Carrinho / checkout ──────────────────────────
   cart: () => request("/cart", { auth: true }),
