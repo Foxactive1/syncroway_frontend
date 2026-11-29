@@ -13,7 +13,10 @@ const host = document.getElementById("sw-payments");
 const params = new URLSearchParams(location.search);
 const ids = [...new Set((params.get("ids") || "").split(",")
   .map(Number).filter((n) => Number.isSafeInteger(n) && n > 0))].slice(0, 20);
-let checkoutId = Number(params.get("checkout")) || null;
+const rawCheckoutId = Number(params.get("checkout"));
+let checkoutId = Number.isSafeInteger(rawCheckoutId) && rawCheckoutId > 0
+  ? rawCheckoutId
+  : null;
 let loading = false;
 let pollTimer = null;
 let pollFailures = 0;
@@ -33,6 +36,31 @@ const GATEWAY_LABEL = {
 function announce(message) {
   const el = document.getElementById("sw-payment-status");
   if (el) el.textContent = message;
+}
+
+function normalizeCpfCnpj(value) {
+  return String(value || "").replace(/\D/g, "");
+}
+
+function isValidCpfCnpj(digits) {
+  if (![11, 14].includes(digits.length)) return false;
+  if (/^(\d)\1+$/.test(digits)) return false;
+  return true;
+}
+
+function renderLoadError(message) {
+  if (!host) return;
+  host.innerHTML = `
+    <div class="sw-panel p-4">
+      ${alertBox(message || "Não foi possível carregar os dados de pagamento.", "danger")}
+      <button class="btn btn-outline-primary mt-2" type="button" data-retry-load>
+        Tentar novamente
+      </button>
+    </div>`;
+  host.querySelector("[data-retry-load]")?.addEventListener("click", () => {
+    pollFailures = 0;
+    load();
+  });
 }
 
 function invoiceLink(value, method) {
@@ -185,16 +213,26 @@ function renderConsolidatedPixForm(orders) {
   panel.querySelector("[data-consolidated-form]")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    if (!form.reportValidity()) return;
+    const cpfInput = form.querySelector('input[name="cpf"]');
+    const cpfDigits = normalizeCpfCnpj(new FormData(form).get("cpf"));
+    if (!isValidCpfCnpj(cpfDigits)) {
+      cpfInput?.setCustomValidity("Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.");
+      form.reportValidity();
+      cpfInput?.focus();
+      return;
+    }
+    cpfInput?.setCustomValidity("");
     const button = form.querySelector("button[type=submit]");
     const original = button.textContent;
     button.disabled = true;
     button.textContent = "Gerando cobrança segura...";
-    const cpf = new FormData(form).get("cpf");
     try {
-      const result = await api.createConsolidatedCheckout(ids, cpf);
-      if (!result?.id) throw new Error("A API não retornou o identificador do checkout.");
-      checkoutId = Number(result.id);
+      const result = await api.createConsolidatedCheckout(ids, cpfDigits);
+      const nextCheckoutId = Number(result?.id);
+      if (!Number.isSafeInteger(nextCheckoutId) || nextCheckoutId <= 0) {
+        throw new Error("A API não retornou um identificador válido do checkout.");
+      }
+      checkoutId = nextCheckoutId;
       params.set("checkout", String(checkoutId));
       history.replaceState(null, "", `${location.pathname}?${params.toString()}`);
       announce("Cobrança Pix consolidada criada.");
@@ -253,14 +291,21 @@ async function renderOrder(id, suppressIndividualPayment = false) {
   panel.querySelector("[data-pay]")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    if (!form.reportValidity()) return;
+    const cpfInput = form.querySelector('input[name="cpf"]');
+    const cpfDigits = normalizeCpfCnpj(new FormData(form).get("cpf"));
+    if (!isValidCpfCnpj(cpfDigits)) {
+      cpfInput?.setCustomValidity("Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.");
+      form.reportValidity();
+      cpfInput?.focus();
+      return;
+    }
+    cpfInput?.setCustomValidity("");
     const button = form.querySelector("button[type=submit]");
     const original = button.textContent;
     button.disabled = true;
     button.textContent = "Gerando...";
-    const cpf = new FormData(form).get("cpf");
     try {
-      await api.createPayment(order.id, cpf);
+      await api.createPayment(order.id, cpfDigits);
       await load();
     } catch (error) {
       toast(error.message || "Não foi possível gerar a cobrança.", "danger");
@@ -306,6 +351,7 @@ async function load() {
     stopPolling(); return;
   }
   loading = true;
+  host.setAttribute("aria-busy", "true");
   try {
     const orders = await Promise.all(ids.map((id) => api.order(id)));
     const allPix = orders.length > 0 && orders.every((order) => order.payment_method === "pix");
@@ -348,7 +394,11 @@ async function load() {
   } catch (error) {
     pollFailures += 1;
     if (pollFailures >= 3) stopPolling();
-    if (pollFailures === 1) toast(error.message || "Erro ao atualizar pagamentos.", "danger");
+    if (host.childElementCount === 0) {
+      renderLoadError(error.message);
+    } else if (pollFailures === 1) {
+      toast(error.message || "Erro ao atualizar pagamentos.", "danger");
+    }
   } finally {
     loading = false;
     host.setAttribute("aria-busy", "false");
