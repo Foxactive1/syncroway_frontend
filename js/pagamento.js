@@ -102,6 +102,13 @@ function copyText(value, button) {
 
 function renderPixContent(target, qr, suffix) {
   target.replaceChildren();
+  const payloadText = qr?.payload || qr?.br_code || qr?.emv || "";
+  const rawImage = String(qr?.encodedImage || qr?.encoded_image || "").trim();
+  const cleanBase64 = rawImage
+    .replace(/^data:image\/(?:png|jpeg|jpg);base64,/i, "")
+    .replace(/\s+/g, "");
+  const expiryValue = qr?.expirationDate || qr?.expiration_date || "";
+
   const box = document.createElement("div");
   box.className = "sw-pix-payment mt-3 p-3 rounded border";
   box.dataset.pixBox = "true";
@@ -110,18 +117,23 @@ function renderPixContent(target, qr, suffix) {
   heading.textContent = "Pague com Pix";
   box.append(heading);
 
-  if (qr.encodedImage && /^[A-Za-z0-9+/=]+$/.test(qr.encodedImage)) {
+  if (cleanBase64 && /^[A-Za-z0-9+/=]+$/.test(cleanBase64)) {
     const image = document.createElement("img");
-    image.src = `data:image/png;base64,${qr.encodedImage}`;
+    image.src = `data:image/png;base64,${cleanBase64}`;
     image.alt = "QR Code Pix para pagamento";
     image.width = 240;
     image.height = 240;
     image.className = "d-block mx-auto mb-3";
     image.loading = "eager";
     box.append(image);
+  } else if (payloadText) {
+    const note = document.createElement("p");
+    note.className = "small text-muted mb-2";
+    note.textContent = "Imagem do QR Code indisponível no momento; use o código Pix copia e cola abaixo.";
+    box.append(note);
   }
 
-  if (qr.payload) {
+  if (payloadText) {
     const label = document.createElement("label");
     label.className = "form-label small fw-semibold";
     label.htmlFor = `pix-copy-${suffix}`;
@@ -131,18 +143,24 @@ function renderPixContent(target, qr, suffix) {
     field.className = "form-control mb-2";
     field.readOnly = true;
     field.rows = 3;
-    field.value = qr.payload;
+    field.value = payloadText;
     const button = document.createElement("button");
     button.type = "button";
     button.className = "btn btn-outline-primary";
     button.textContent = "Copiar código Pix";
-    button.addEventListener("click", () => copyText(qr.payload, button));
+    button.addEventListener("click", () => copyText(payloadText, button));
     box.append(label, field, button);
+  } else if (!cleanBase64) {
+    const empty = document.createElement("p");
+    empty.className = "small text-warning mb-0";
+    empty.textContent = "QR Code e código Pix ainda não retornados pela API. Clique em Atualizar status.";
+    box.append(empty);
   }
-  if (qr.expirationDate) {
+
+  if (expiryValue) {
     const expiry = document.createElement("p");
     expiry.className = "small text-muted mt-2 mb-0";
-    expiry.textContent = `Validade: ${new Date(qr.expirationDate).toLocaleString("pt-BR")}`;
+    expiry.textContent = `Validade: ${new Date(expiryValue).toLocaleString("pt-BR")}`;
     box.append(expiry);
   }
   target.append(box);
@@ -246,7 +264,7 @@ function renderConsolidatedPixForm(orders) {
       }
     }
   });
-  return panel;
+  return { panel, live: false };
 }
 
 async function renderOrder(id, suppressIndividualPayment = false) {
@@ -383,7 +401,8 @@ async function load() {
       if (previous !== undefined && previous !== order.payment_status) changed = true;
       lastKnownPaymentStatus.set(order.id, order.payment_status);
     });
-    host.replaceChildren(...results.map((item) => item.panel));
+    const panels = results.map((item) => item?.panel).filter(Boolean);
+    host.replaceChildren(...panels);
     if (changed) announce("Status de pagamento atualizado.");
 
     const anyLive = orderResults.some((item) => item.live)
