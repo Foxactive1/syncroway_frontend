@@ -1,14 +1,45 @@
-name: Frontend checks
-on: [push, pull_request]
+name: Frontend CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  contracts:
+  checks:
+    name: Frontend tests and production build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          node-version: '22'
-      - run: npm test
-      - run: npm run build
+          node-version: "22"
+
+      # The frontend uses Node's built-in test runner and has no npm dependencies.
+      # Do not use npm ci until a package-lock.json is intentionally introduced.
+      - name: Run contract tests
+        run: npm test
+
+      - name: Build production assets
+        run: npm run build
         env:
-          SYNCROWAY_API: https://api.example.com/api
+          SYNCROWAY_API: https://api.syncroway.com.br/api
+
+      - name: Verify generated runtime configuration
+        run: |
+          test -s dist/runtime-config.js
+          grep -q "https://api.syncroway.com.br/api" dist/runtime-config.js
