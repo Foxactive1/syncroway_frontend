@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile, access, readdir} from 'node:fs/promises';
 import {runInNewContext} from 'node:vm';
+
 test('all HTML assets and navigation use existing root files', async () => {
   for (const name of (await readdir('.')).filter(n => n.endsWith('.html'))) {
     const html = await readFile(name, 'utf8');
@@ -10,12 +11,32 @@ test('all HTML assets and navigation use existing root files', async () => {
     for (const [, path] of html.matchAll(/(?:src|href)="\.\/([^"?#]+)(?:[?#][^"]*)?"/g)) await access(path);
   }
 });
-test('public API ignores stale local override and enforces HTTPS', async () => {
+
+test('public API ignores stale local override and falls back to HTTPS for insecure config', async () => {
   const src = (await readFile('js/config.js','utf8')).replaceAll('export const', 'var');
-  const ctx = {URL, window:{location:{hostname:'market.example',origin:'https://market.example'},SYNCROWAY_API:'https://api.example/api'},localStorage:{getItem:()=> 'http://127.0.0.1:5000/api'}};
-  runInNewContext(src,ctx); assert.equal(ctx.API_BASE,'https://api.example/api');
-  assert.throws(()=>runInNewContext(src,{...ctx,window:{...ctx.window,SYNCROWAY_API:'http://api.example/api'}}));
+  const errors = [];
+  const ctx = {
+    URL,
+    console: {error: (...args) => errors.push(args.join(' '))},
+    window: {
+      location: {hostname:'market.example',origin:'https://market.example'},
+      SYNCROWAY_API:'https://api.example/api'
+    },
+    localStorage: {getItem:()=> 'http://127.0.0.1:5000/api'}
+  };
+  runInNewContext(src,ctx);
+  assert.equal(ctx.API_BASE,'https://api.example/api');
+
+  const insecure = {
+    ...ctx,
+    console: {error: (...args) => errors.push(args.join(' '))},
+    window: {...ctx.window, SYNCROWAY_API:'http://api.example/api'}
+  };
+  runInNewContext(src,insecure);
+  assert.equal(insecure.API_BASE,'https://market.example/api');
+  assert.ok(errors.some(message => message.includes('API pública exige HTTPS')));
 });
+
 test('checkout sends no freight and offers payment continuation', async () => {
   const src=await readFile('js/checkout.js','utf8');
   assert.ok(!src.includes('data-fee-store'));
@@ -23,7 +44,6 @@ test('checkout sends no freight and offers payment continuation', async () => {
   assert.ok(src.includes('pagamento.html?ids='));
   assert.ok(!src.includes('Pedido confirmado!'));
 });
-
 
 test('SEO files are included in the static deployment and public pages are discoverable', async () => {
   const build = await readFile('scripts/build.mjs', 'utf8');
@@ -33,9 +53,9 @@ test('SEO files are included in the static deployment and public pages are disco
   const product = await readFile('produto.html', 'utf8');
   assert.ok(build.includes("'robots.txt'"));
   assert.ok(build.includes("'sitemap.xml'"));
-  assert.ok(robots.includes('Sitemap: https://syncrowayfrontend.vercel.app/sitemap.xml'));
+  assert.ok(robots.includes('Sitemap: https://syncroway.com.br/sitemap.xml'));
   assert.ok(robots.includes('Disallow: /painel.html'));
-  assert.ok(sitemap.includes('<loc>https://syncrowayfrontend.vercel.app/</loc>'));
+  assert.ok(sitemap.includes('<loc>https://syncroway.com.br/</loc>'));
   assert.ok(home.includes('rel="canonical"'));
   assert.ok(home.includes('application/ld+json'));
   assert.ok(product.includes('sw-skip-link'));
@@ -49,7 +69,6 @@ test('product details update canonical and structured metadata from the selected
   assert.ok(src.includes('"@type": "Product"'));
   assert.ok(src.includes('og:description'));
 });
-
 
 test('payment page supports consolidated PIX QR and hosted card checkout', async () => {
   const api = await readFile('js/api.js', 'utf8');

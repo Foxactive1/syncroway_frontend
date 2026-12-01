@@ -6,4 +6,4 @@ Disallow: /checkout.html
 Disallow: /painel.html
 Disallow: /pagamento.html
 
-Sitemap: https://syncrowayfrontend.vercel.app/sitemap.xml
+Sitemap: https://syncroway.com.br/sitemap.xml
