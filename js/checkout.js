@@ -60,12 +60,13 @@ function announce(message) {
 
 const PAYMENT_LABELS = {
   pix: "Pix",
+  boleto: "Boleto bancário",
   card_online: "Cartão online",
   cash: "Dinheiro na entrega",
   card_on_delivery: "Cartão na entrega",
 };
 
-const ONLINE_METHODS = new Set(["pix", "card_online"]);
+const ONLINE_METHODS = new Set(["pix", "boleto", "card_online"]);
 
 // ═══════════════════════════════════════════════════════════
 // Template principal
