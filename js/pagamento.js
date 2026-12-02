@@ -859,7 +859,7 @@ async function renderOrder(id, suppressIndividualPayment = false) {
 
   if (suppressIndividualPayment && !paid) {
     addAlert(
-      "Este pedido está incluído na cobrança Pix consolidada.",
+      "Este pedido está incluído na cobrança consolidada.",
       "info"
     );
   }
@@ -1214,10 +1214,11 @@ async function load() {
       ids.map((id) => api.order(id))
     );
 
-    const allPix =
+    const allConsolidated =
       orders.length > 0 &&
+      ["pix", "boleto"].includes(orders[0].payment_method) &&
       orders.every(
-        (order) => order.payment_method === "pix"
+        (order) => order.payment_method === orders[0].payment_method
       );
 
     const allPending = orders.every(
@@ -1228,20 +1229,20 @@ async function load() {
 
     const results = [];
 
-    if (allPix && checkoutId) {
+    if (allConsolidated && checkoutId) {
       const consolidated =
         await renderConsolidatedPix(orders);
 
       results.push(consolidated);
 
-    } else if (allPix && allPending) {
+    } else if (allConsolidated && allPending) {
       results.push(
         renderConsolidatedPixForm(orders)
       );
     }
 
     const suppressIndividual =
-      allPix &&
+      allConsolidated &&
       (Boolean(checkoutId) || allPending);
 
     const orderResults = await Promise.all(
