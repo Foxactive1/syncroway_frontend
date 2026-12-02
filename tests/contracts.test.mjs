@@ -84,6 +84,8 @@ test('payment page supports PIX, boleto and hosted card checkout', async () => {
   assert.ok(payment.includes('Copiar código Pix'));
   assert.ok(payment.includes('card_online'));
   assert.ok(payment.includes('identificationField'));
+  assert.ok(checkout.includes('boleto: "Boleto bancário"'));
+  assert.ok(checkout.includes('"pix", "boleto", "card_online"'));
   assert.ok(payment.includes('Abrir / imprimir boleto PDF'));
   assert.ok(payment.includes('página segura do Asaas'));
   assert.ok(html.includes('copia e cola'));
