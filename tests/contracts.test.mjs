@@ -73,6 +73,7 @@ test('product details update canonical and structured metadata from the selected
 test('payment page supports PIX, boleto and hosted card checkout', async () => {
   const api = await readFile('js/api.js', 'utf8');
   const payment = await readFile('js/pagamento.js', 'utf8');
+  const checkout = await readFile('js/checkout.js', 'utf8');
   const html = await readFile('pagamento.html', 'utf8');
   assert.ok(api.includes('createConsolidatedCheckout'));
   assert.ok(api.includes('/payments/checkouts'));
