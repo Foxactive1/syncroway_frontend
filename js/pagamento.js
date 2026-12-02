@@ -1,7 +1,7 @@
 
 /* ═══════════════════════════════════════════════════════════════
    SyncroWay — pagamento.js
-   Checkout PIX consolidado e cartão online via Asaas.
+   Checkout consolidado PIX/boleto e cartão online via Asaas.
    Segurança:
    - Nenhum dado de cartão é capturado pelo frontend.
    - CPF/CNPJ validado antes do envio.
@@ -241,7 +241,9 @@ function invoiceLink(value, method) {
     const label =
       method === "card_online"
         ? "Pagar com cartão no ambiente seguro Asaas"
-        : "Abrir cobrança segura";
+        : method === "boleto"
+          ? "Abrir boleto bancário"
+          : "Abrir cobrança segura";
 
     const link = document.createElement("a");
 
@@ -432,8 +434,80 @@ function renderPixContent(target, qr, suffix) {
   target.append(box);
 }
 
+function safeAsaasUrl(value) {
+  try {
+    const url = new URL(value);
+    const domains = ["asaas.com", "asaas.com.br"];
+    return url.protocol === "https:" && domains.some(
+      (domain) => url.hostname === domain || url.hostname.endsWith("." + domain)
+    ) ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+function renderBoletoContent(target, boleto, suffix) {
+  if (!target) return;
+  target.replaceChildren();
+  const box = document.createElement("section");
+  box.className = "sw-boleto-payment mt-3 p-3 rounded border";
+  const title = document.createElement("h3");
+  title.className = "h6";
+  title.textContent = "Boleto bancário";
+  box.append(title);
+
+  const pdfUrl = safeAsaasUrl(boleto?.bankSlipUrl || boleto?.invoiceUrl);
+  if (pdfUrl) {
+    const link = document.createElement("a");
+    link.href = pdfUrl;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.className = "btn btn-primary mb-3";
+    link.textContent = "Abrir / imprimir boleto PDF";
+    box.append(link);
+  }
+
+  const line = String(boleto?.identificationField || "").trim();
+  if (line) {
+    const label = document.createElement("label");
+    label.className = "form-label small fw-semibold";
+    label.htmlFor = `boleto-line-${suffix}`;
+    label.textContent = "Linha digitável";
+    const field = document.createElement("textarea");
+    field.id = label.htmlFor;
+    field.className = "form-control mb-2";
+    field.readOnly = true;
+    field.rows = 3;
+    field.value = line;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn btn-outline-primary";
+    button.textContent = "Copiar linha digitável";
+    button.addEventListener("click", () => copyText(line, button));
+    box.append(label, field, button);
+  }
+
+  if (boleto?.dueDate) {
+    const due = document.createElement("p");
+    due.className = "small text-muted mt-2 mb-0";
+    const date = new Date(`${boleto.dueDate}T12:00:00`);
+    due.textContent = Number.isNaN(date.getTime())
+      ? `Vencimento: ${boleto.dueDate}`
+      : `Vencimento: ${date.toLocaleDateString("pt-BR")}`;
+    box.append(due);
+  }
+
+  if (!pdfUrl && !line) {
+    const pending = document.createElement("p");
+    pending.className = "small text-warning mb-0";
+    pending.textContent = "Dados do boleto ainda não disponíveis. Atualize a cobrança.";
+    box.append(pending);
+  }
+  target.append(box);
+}
+
 /* ═══════════════════════════════════════════════════════════════
-   CHECKOUT PIX CONSOLIDADO — EXISTENTE
+   CHECKOUT PIX / BOLETO CONSOLIDADO
    ═══════════════════════════════════════════════════════════════ */
 
 async function renderConsolidatedPix(orders) {
@@ -443,7 +517,7 @@ async function renderConsolidatedPix(orders) {
 
   panel.innerHTML = `
     <div class="d-flex align-items-center gap-2 mb-2">
-      <span class="badge text-bg-success">PIX único</span>
+      <span class="badge text-bg-success">Pagamento único</span>
       <span class="small text-muted">
         ${orders.length} pedido(s)
       </span>
@@ -495,25 +569,30 @@ async function renderConsolidatedPix(orders) {
   }
 
   const state = checkout.state;
+  const billingType = String(checkout.billing_type || "PIX").toUpperCase();
 
   statusHost.innerHTML = alertBox(
     `Cobrança: ${GATEWAY_LABEL[state] || escapeHtml(state || "Desconhecido")} · Total: ${money(checkout.amount)}`,
     state === "paid" ? "success" : "info"
   );
 
-  if (state === "pending") {
+  if (state === "pending" && billingType === "PIX") {
     try {
       const qr = await api.consolidatedPix(checkoutId);
-
-      renderPixContent(
-        qrHost,
-        qr,
-        `checkout-${checkoutId}`
-      );
-
+      renderPixContent(qrHost, qr, `checkout-${checkoutId}`);
     } catch (error) {
       qrHost.innerHTML = alertBox(
         safeError(error, "Não foi possível carregar o Pix."),
+        "warning"
+      );
+    }
+  } else if (["pending", "overdue"].includes(state) && billingType === "BOLETO") {
+    try {
+      const boleto = await api.consolidatedBoleto(checkoutId);
+      renderBoletoContent(qrHost, boleto, `checkout-${checkoutId}`);
+    } catch (error) {
+      qrHost.innerHTML = alertBox(
+        safeError(error, "Não foi possível carregar o boleto."),
         "warning"
       );
     }
@@ -562,14 +641,16 @@ function renderConsolidatedPixForm(orders) {
   );
 
   panel.innerHTML = `
-    <span class="badge text-bg-success">PIX único</span>
+    <span class="badge text-bg-success">Pagamento único</span>
 
     <h2 class="h5 mt-2">
-      Pagar todos os pedidos com um único Pix
+      Pagar todos os pedidos em uma única cobrança
     </h2>
 
     <p class="text-muted small">
-      O QR Code será gerado para o total dos pedidos.
+      ${orders[0]?.payment_method === "boleto"
+        ? "O boleto será emitido para o total dos pedidos."
+        : "O QR Code será gerado para o total dos pedidos."}
     </p>
 
     <div class="d-flex justify-content-between border-bottom py-2 mb-3">
@@ -594,7 +675,7 @@ function renderConsolidatedPixForm(orders) {
       >
 
       <button class="btn btn-primary w-100" type="submit">
-        Gerar QR Code Pix
+        ${orders[0]?.payment_method === "boleto" ? "Gerar boleto bancário" : "Gerar QR Code Pix"}
       </button>
     </form>
 
@@ -625,9 +706,11 @@ function renderConsolidatedPixForm(orders) {
       );
 
       try {
+        const billingType = orders[0]?.payment_method === "boleto" ? "BOLETO" : "PIX";
         const result = await api.createConsolidatedCheckout(
           ids,
-          cpfDigits
+          cpfDigits,
+          billingType
         );
 
         const nextId = Number(result?.id);
@@ -648,13 +731,13 @@ function renderConsolidatedPixForm(orders) {
           `${location.pathname}?${params.toString()}`
         );
 
-        announce("Cobrança Pix consolidada criada.");
+        announce("Cobrança consolidada criada.");
 
         await load();
 
       } catch (error) {
         toast(
-          safeError(error, "Não foi possível gerar o Pix."),
+          safeError(error, "Não foi possível gerar a cobrança."),
           "danger"
         );
 
@@ -691,6 +774,7 @@ async function renderOrder(id, suppressIndividualPayment = false) {
 
   const online = [
     "pix",
+    "boleto",
     "card_online",
   ].includes(order.payment_method);
 
@@ -775,7 +859,7 @@ async function renderOrder(id, suppressIndividualPayment = false) {
 
   if (suppressIndividualPayment && !paid) {
     addAlert(
-      "Este pedido está incluído na cobrança Pix consolidada.",
+      "Este pedido está incluído na cobrança consolidada.",
       "info"
     );
   }
@@ -838,7 +922,9 @@ async function renderOrder(id, suppressIndividualPayment = false) {
     button.textContent =
       order.payment_method === "card_online"
         ? "Gerar link para pagar com cartão"
-        : "Gerar cobrança Pix";
+        : order.payment_method === "boleto"
+          ? "Gerar boleto bancário"
+          : "Gerar cobrança Pix";
 
     form.append(label, input, button);
 
@@ -895,24 +981,23 @@ async function renderOrder(id, suppressIndividualPayment = false) {
   panel.append(qrHost);
 
   if (
-    pay?.billing_type === "PIX" &&
-    pay.state === "pending" &&
+    pay &&
+    ["pending", "overdue"].includes(pay.state) &&
     !paid &&
     !cancelled
   ) {
     try {
-      const qr = await api.pix(order.id);
-
-      renderPixContent(
-        qrHost,
-        qr,
-        `order-${order.id}`
-      );
-
+      if (pay.billing_type === "PIX") {
+        const qr = await api.pix(order.id);
+        renderPixContent(qrHost, qr, `order-${order.id}`);
+      } else if (pay.billing_type === "BOLETO") {
+        const boleto = await api.boleto(order.id);
+        renderBoletoContent(qrHost, boleto, `order-${order.id}`);
+      }
     } catch (error) {
       qrHost.textContent = safeError(
         error,
-        "Não foi possível carregar o QR Code."
+        "Não foi possível carregar os dados da cobrança."
       );
     }
   }
@@ -1129,10 +1214,11 @@ async function load() {
       ids.map((id) => api.order(id))
     );
 
-    const allPix =
+    const allConsolidated =
       orders.length > 0 &&
+      ["pix", "boleto"].includes(orders[0].payment_method) &&
       orders.every(
-        (order) => order.payment_method === "pix"
+        (order) => order.payment_method === orders[0].payment_method
       );
 
     const allPending = orders.every(
@@ -1143,20 +1229,20 @@ async function load() {
 
     const results = [];
 
-    if (allPix && checkoutId) {
+    if (allConsolidated && checkoutId) {
       const consolidated =
         await renderConsolidatedPix(orders);
 
       results.push(consolidated);
 
-    } else if (allPix && allPending) {
+    } else if (allConsolidated && allPending) {
       results.push(
         renderConsolidatedPixForm(orders)
       );
     }
 
     const suppressIndividual =
-      allPix &&
+      allConsolidated &&
       (Boolean(checkoutId) || allPending);
 
     const orderResults = await Promise.all(

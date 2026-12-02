@@ -70,16 +70,25 @@ test('product details update canonical and structured metadata from the selected
   assert.ok(src.includes('og:description'));
 });
 
-test('payment page supports consolidated PIX QR and hosted card checkout', async () => {
+test('payment page supports PIX, boleto and hosted card checkout', async () => {
   const api = await readFile('js/api.js', 'utf8');
   const payment = await readFile('js/pagamento.js', 'utf8');
+  const checkout = await readFile('js/checkout.js', 'utf8');
   const html = await readFile('pagamento.html', 'utf8');
   assert.ok(api.includes('createConsolidatedCheckout'));
   assert.ok(api.includes('/payments/checkouts'));
+  assert.ok(api.includes('consolidatedBoleto'));
+  assert.ok(api.includes('/boleto'));
   assert.ok(payment.includes('api.consolidatedPix(checkoutId)'));
+  assert.ok(payment.includes('renderBoletoContent'));
   assert.ok(payment.includes('QR Code Pix'));
   assert.ok(payment.includes('Copiar código Pix'));
   assert.ok(payment.includes('card_online'));
+  assert.ok(payment.includes('identificationField'));
+  assert.ok(checkout.includes('boleto: "Boleto bancário"'));
+  assert.ok(checkout.includes('"pix", "boleto", "card_online"'));
+  assert.ok(payment.includes('Abrir / imprimir boleto PDF'));
   assert.ok(payment.includes('página segura do Asaas'));
   assert.ok(html.includes('copia e cola'));
+  assert.ok(html.includes('boleto bancário'));
 });
