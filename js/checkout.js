@@ -195,9 +195,7 @@ function render(cart, cfg = {}) {
             Frete
             ${
               storeCount > 1
-                ? `<span class="text-muted">(${storeCount} lojas × ${money(
-                    feePerStore
-                  )})</span>`
+                ? `<span class="text-muted">(${storeCount} lojas)</span>`
                 : ""
             }
           </span>
