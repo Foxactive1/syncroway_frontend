@@ -37,12 +37,16 @@ test('public API ignores stale local override and falls back to HTTPS for insecu
   assert.ok(errors.some(message => message.includes('API pública exige HTTPS')));
 });
 
-test('checkout sends no freight and offers payment continuation', async () => {
-  const src=await readFile('js/checkout.js','utf8');
-  assert.ok(!src.includes('data-fee-store'));
+test('checkout uses cart freight totals and exposes only supported methods', async () => {
+  const src = await readFile('js/checkout.js', 'utf8');
+  assert.ok(src.includes('cart.stores.reduce'));
+  assert.ok(src.includes('cart.delivery_fee'));
+  assert.ok(src.includes('cart.total'));
   assert.ok(!src.includes('payload.delivery_fee'));
+  assert.ok(src.includes('["cash", "pix"]'));
+  assert.ok(!src.includes('card_on_delivery'));
+  assert.ok(!src.includes('boleto:'));
   assert.ok(src.includes('pagamento.html?ids='));
-  assert.ok(!src.includes('Pedido confirmado!'));
 });
 
 test('SEO files are included in the static deployment and public pages are discoverable', async () => {
@@ -85,8 +89,8 @@ test('payment page supports PIX, boleto and hosted card checkout', async () => {
   assert.ok(payment.includes('Copiar código Pix'));
   assert.ok(payment.includes('card_online'));
   assert.ok(payment.includes('identificationField'));
-  assert.ok(checkout.includes('boleto: "Boleto bancário"'));
-  assert.ok(checkout.includes('"pix", "boleto", "card_online"'));
+  assert.ok(!checkout.includes('boleto:'));
+  assert.ok(checkout.includes('["cash", "pix"]'));
   assert.ok(payment.includes('Abrir / imprimir boleto PDF'));
   assert.ok(payment.includes('página segura do Asaas'));
   assert.ok(html.includes('copia e cola'));
