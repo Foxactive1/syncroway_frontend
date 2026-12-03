@@ -60,13 +60,11 @@ function announce(message) {
 
 const PAYMENT_LABELS = {
   pix: "Pix",
-  boleto: "Boleto bancário",
   card_online: "Cartão online",
   cash: "Dinheiro na entrega",
-  card_on_delivery: "Cartão na entrega",
 };
 
-const ONLINE_METHODS = new Set(["pix", "boleto", "card_online"]);
+const ONLINE_METHODS = new Set(["pix"]);
 
 // ═══════════════════════════════════════════════════════════
 // Template principal
@@ -76,19 +74,23 @@ function render(cart, cfg = {}) {
   const groups = groupByStore(cart.items);
   const itemCount = Number(cart.item_count ?? cart.items.length ?? 0);
 
-  // Frete por loja + total. Nome do campo documentado:
-  // `delivery_fee_per_store` — se o backend mudar para
-  // `delivery_fee_total`, ajustar aqui.
-  const feePerStore = Number(cfg.delivery_fee_per_store || 0);
+  // O endpoint /cart já calcula o frete real por loja.
+  // Não estimar por uma taxa global nem enviar frete ao servidor.
+  const storeFees = Array.isArray(cart.stores)
+    ? cart.stores.reduce((sum, store) => sum + Number(store.delivery_fee || 0), 0)
+    : Number(cart.delivery_fee || 0);
   const storeCount = groups.length;
-  const deliveryTotal = feePerStore * storeCount;
+  const deliveryTotal = storeFees;
   const subtotal = Number(cart.subtotal || 0);
-  const grandTotal = subtotal + deliveryTotal;
+  const grandTotal = Number(cart.total ?? subtotal + deliveryTotal);
 
-  const methods =
-    Array.isArray(cfg.payment_methods) && cfg.payment_methods.length
-      ? cfg.payment_methods
-      : ["cash", "card_on_delivery"];
+  // O backend aceita dinheiro sempre e Pix quando Asaas está habilitado.
+  // Boleto e cartão na entrega não fazem parte do contrato atual.
+  const methods = Array.isArray(cfg.payment_methods) && cfg.payment_methods.length
+    ? cfg.payment_methods.filter((method) => ["cash", "pix"].includes(method))
+    : cfg.asaas_enabled
+      ? ["pix", "cash"]
+      : ["cash"];
 
   host.innerHTML = `
   <div class="row g-3">
@@ -193,9 +195,7 @@ function render(cart, cfg = {}) {
             Frete
             ${
               storeCount > 1
-                ? `<span class="text-muted">(${storeCount} lojas × ${money(
-                    feePerStore
-                  )})</span>`
+                ? `<span class="text-muted">(${storeCount} lojas)</span>`
                 : ""
             }
           </span>
