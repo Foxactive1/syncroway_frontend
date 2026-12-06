@@ -16,12 +16,21 @@
    • api.product(id) e api.service(id) adicionados
    • api.logout com retry: false — evita rotacionar refresh_token
      e enviar o antigo no body
+   • request({ timeout }) — pagamentos usam timeouts próprios
+     (60s globais deixavam a tela parada com o gateway lento)
+   • api.refreshPayment (POST /payments/orders/:id/refresh)
+   • Removidos endpoints de checkout consolidado e boleto: o
+     backend atual não expõe essas rotas (retornavam 404)
    ═══════════════════════════════════════════════════════════════ */
 
 import { API_BASE } from "./config.js";
 
 const STORE_KEY = "syncroway_session";
 const REQUEST_TIMEOUT_MS = 60000;
+const PAYMENT_TIMEOUT_MS = 20000;
+// Criar cobrança pode criar o cliente no Asaas e depois a cobrança
+// (duas chamadas de até 15s no backend).
+const PAYMENT_CREATE_TIMEOUT_MS = 45000;
 
 // ═══════════════════════════════════════════════════════════
 // Sessão
@@ -139,12 +148,12 @@ async function parse(response) {
  * fetch com timeout via AbortController.
  * Se o navegador não suportar, cai para fetch puro (sem cancelamento).
  */
-function fetchWithTimeout(url, options = {}) {
+function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
   if (typeof AbortController === "undefined") {
     return fetch(url, options);
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   return fetch(url, { ...options, signal: controller.signal }).finally(() =>
     clearTimeout(timer)
   );
@@ -222,7 +231,13 @@ async function refreshSession() {
 
 export async function request(
   path,
-  { method = "GET", body, auth = false, retry = true } = {}
+  {
+    method = "GET",
+    body,
+    auth = false,
+    retry = true,
+    timeout = REQUEST_TIMEOUT_MS,
+  } = {}
 ) {
   const headers = { Accept: "application/json" };
 
@@ -233,11 +248,15 @@ export async function request(
 
   let response;
   try {
-    response = await fetchWithTimeout(`${API_BASE}${path}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    response = await fetchWithTimeout(
+      `${API_BASE}${path}`,
+      {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+      timeout
+    );
   } catch (error) {
     const isTimeout = error?.name === "AbortError";
     const message = isTimeout
@@ -257,7 +276,7 @@ export async function request(
     retry &&
     (await refreshSession())
   ) {
-    return request(path, { method, body, auth, retry: false });
+    return request(path, { method, body, auth, retry: false, timeout });
   }
 
   return parse(response);
@@ -337,32 +356,34 @@ export const api = {
   checkout: (payload) =>
     request("/checkout", { method: "POST", auth: true, body: payload }),
 
+  // ─── Pagamentos (uma cobrança por pedido) ─────────
   createPayment: (id, cpf_cnpj) =>
     request(`/payments/orders/${id}`, {
       method: "POST",
       auth: true,
       body: { cpf_cnpj },
+      timeout: PAYMENT_CREATE_TIMEOUT_MS,
     }),
 
-  // Checkout PIX único: aceita vários pedidos do mesmo cliente.
-  createConsolidatedCheckout: (order_ids, cpf_cnpj, billing_type = "PIX") =>
-    request("/payments/checkouts", {
+  payment: (id) =>
+    request(`/payments/orders/${id}`, {
+      auth: true,
+      timeout: PAYMENT_TIMEOUT_MS,
+    }),
+
+  pix: (id) =>
+    request(`/payments/orders/${id}/pix`, {
+      auth: true,
+      timeout: PAYMENT_TIMEOUT_MS,
+    }),
+
+  // Consulta o gateway e sincroniza o estado local (pode retornar 429).
+  refreshPayment: (id) =>
+    request(`/payments/orders/${id}/refresh`, {
       method: "POST",
       auth: true,
-      body: { order_ids, cpf_cnpj, billing_type },
+      timeout: PAYMENT_TIMEOUT_MS,
     }),
-
-  consolidatedCheckout: (id) =>
-    request(`/payments/checkouts/${id}`, { auth: true }),
-
-  consolidatedPix: (id) =>
-    request(`/payments/checkouts/${id}/pix`, { auth: true }),
-  consolidatedBoleto: (id) =>
-    request(`/payments/checkouts/${id}/boleto`, { auth: true }),
-
-  payment: (id) => request(`/payments/orders/${id}`, { auth: true }),
-  pix: (id) => request(`/payments/orders/${id}/pix`, { auth: true }),
-  boleto: (id) => request(`/payments/orders/${id}/boleto`, { auth: true }),
 
   cancelOrder: (id) =>
     request(`/orders/${id}/cancel`, { method: "POST", auth: true }),
