@@ -31,7 +31,7 @@
 ## Limitações conhecidas
 
 - Boleto e cartão online não estão habilitados neste contrato.
-- As ações administrativas legadas de conciliação/cancelamento por pedido não foram convertidas para checkout consolidado; não devem ser usadas para operar cobranças consolidadas.
+- A tela administrativa ainda não expõe as rotas de conciliação/cancelamento de checkout consolidado; essas operações permanecem restritas ao endpoint administrativo autenticado.
 - O recebível do motorista no ledger não equivale a transferência bancária.
 
 ## Validação
