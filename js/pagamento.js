@@ -7,7 +7,7 @@ renderFooter();
 
 const host = document.getElementById("sw-payments");
 const params = new URLSearchParams(location.search);
-const checkoutId = Number(params.get("checkout") || 0);
+let checkoutId = Number(params.get("checkout") || 0);
 const orderIds = [...new Set((params.get("ids") || "")
   .split(",").map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))].slice(0, 20);
 
@@ -79,8 +79,11 @@ function showOrders(orders) {
     button.textContent = "Criando cobrança única...";
     try {
       const result = await api.createConsolidatedCheckout(orderIds, cpf);
-      if (!result?.id) throw new Error("O backend não retornou o identificador do checkout.");
-      history.replaceState(null, "", `${location.pathname}?checkout=${encodeURIComponent(result.id)}`);
+      if (!result?.id || !Number.isSafeInteger(Number(result.id)) || Number(result.id) <= 0) {
+        throw new Error("O backend não retornou um identificador válido do checkout.");
+      }
+      checkoutId = Number(result.id);
+      history.replaceState(null, "", `${location.pathname}?checkout=${encodeURIComponent(checkoutId)}`);
       busy = false;
       await loadCheckout(false);
     } catch (error) {
