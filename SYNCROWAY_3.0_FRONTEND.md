@@ -1,29 +1,39 @@
 # SyncroWay 3.0 — Frontend/API contract
 
-## Implemented in this branch
+## Checkout e pagamento
 
-- Checkout reads freight from the cart response (`stores[].delivery_fee`, with `delivery_fee` fallback) and the server-provided `total`. It no longer estimates freight from a frontend-only global setting.
-- Checkout only offers methods supported by the current checkout flow: `cash` always, and `pix` when `public-config.asaas_enabled` is true. If the backend later publishes `payment_methods`, the frontend filters that list against the currently implemented methods.
-- `card_on_delivery` is not a backend enum value and is not offered.
-- Boleto is not offered by checkout: the current backend does not expose the boleto endpoints called by the frontend.
-- The frontend does not send freight as an authoritative amount. The backend recalculates order totals.
+- Checkout exibe frete por loja retornado pelo backend e não envia valores de frete como fonte de verdade.
+- Formas de pagamento visíveis neste fluxo: dinheiro na entrega e Pix quando `public-config.asaas_enabled` estiver habilitado.
+- Para Pix, o checkout cria os pedidos e envia seus IDs à página privada `pagamento.html?ids=...`.
+- A tela de pagamento valida que os pedidos estão pendentes e selecionados para Pix, solicita CPF/CNPJ uma única vez e cria um único checkout consolidado.
+- QR Code e Pix Copia e Cola são consultados pela API autenticada. O frontend nunca recebe nem armazena a API Key ou o token do webhook Asaas.
+- O estado final é obtido por `GET /payments/checkouts/:id`; o frontend não considera o retorno do navegador como confirmação financeira.
+- Não oferecemos boleto nem cartão online neste fluxo.
 
-## Backend contract verified
+## Contrato backend utilizado
 
-- `GET /cart`: returns `subtotal`, `delivery_fee`, `total`, and per-store delivery fees in `stores[]`.
-- `GET /public-config`: currently returns `asaas_enabled` and `api_prefix`.
-- `POST /checkout`: accepts `address`, `payment_method`, `notes`; returns `orders[]`, `subtotal`, `delivery_fee`, `discount`, and `total`.
-- Consolidated Asaas checkout: `POST /payments/checkouts`, `GET /payments/checkouts/:id`, `GET /payments/checkouts/:id/pix`.
-- Admin manual mark-paid: `POST /admin/orders/:id/mark-paid` (sandbox-only).
-- Admin reconciliation/cancellation currently target a consolidated checkout ID, not an individual order ID.
+- `GET /cart`: retorna subtotal, frete e total calculados pelo servidor.
+- `GET /public-config`: publica `asaas_enabled` e `api_prefix`.
+- `POST /checkout`: cria os pedidos e retorna os identificadores.
+- `POST /payments/checkouts`: recebe `order_ids` e `cpf_cnpj`; cria uma cobrança Pix única para os pedidos do mesmo cliente.
+- `GET /payments/checkouts/:id`: retorna estado, valor consolidado e pedidos associados.
+- `GET /payments/checkouts/:id/pix`: retorna `encodedImage`, `payload` e `expirationDate` do Pix.
+- `POST /webhooks/asaas`: recebe eventos autenticados e idempotentes do Asaas.
 
-## Known integration blockers — not represented as working features
+## Regras e segurança
 
-- Frontend admin actions still call legacy per-order reconciliation/cancellation paths. Backend currently exposes consolidated-checkout paths only. Do not use those controls operationally until the UI carries a checkout ID and the contract is aligned.
-- Frontend admin media-library calls have no matching backend routes in the inspected API module. The model/table alone does not provide an HTTP API.
-- Boleto endpoints are not implemented in the current backend.
-- The current public config does not publish a per-store freight quote; this is not needed for display because `GET /cart` already returns authoritative cart freight.
+- O backend valida titularidade, estado pendente, método Pix, ausência de cobrança anterior e carteira Asaas verificada por loja.
+- O checkout consolidado persiste seus vínculos antes da chamada ao gateway. Timeout ambíguo não dispara nova cobrança automática.
+- O split distribui 88% do subtotal de mercadorias às carteiras verificadas e mantém 12% como comissão da plataforma. A taxa de entrega não entra no split da loja.
+- Nenhum dado de cartão é coletado no frontend.
+- IDs de pedido/checkout são privados e exigem sessão autenticada de cliente.
 
-## Validation
+## Limitações conhecidas
 
-The contract tests were updated to assert cart freight usage and the supported checkout methods. CI must complete successfully on this branch before merge. No production deployment or Neon migration is part of this change.
+- Boleto e cartão online não estão habilitados neste contrato.
+- As ações administrativas legadas de conciliação/cancelamento por pedido não foram convertidas para checkout consolidado; não devem ser usadas para operar cobranças consolidadas.
+- O recebível do motorista no ledger não equivale a transferência bancária.
+
+## Validação
+
+Execute `npm test` e `npm run build` no frontend. No backend, execute a suíte pytest e a validação de migrações em banco de teste. Homologue a jornada completa no Sandbox antes de alterar as credenciais para Produção. Nenhum deploy ou alteração de dados de produção faz parte desta implementação.
