@@ -83,6 +83,7 @@ test('payment page uses one consolidated PIX checkout for selected orders', asyn
   assert.ok(api.includes('/payments/checkouts'));
   assert.ok(api.includes('consolidatedPix'));
   assert.ok(payment.includes('api.createConsolidatedCheckout'));
+  assert.ok(payment.includes('checkoutId = Number(result.id)'));
   assert.ok(payment.includes('api.consolidatedPix(checkoutId)'));
   assert.ok(payment.includes('QR Code Pix consolidado'));
   assert.ok(payment.includes('Copiar código Pix'));
