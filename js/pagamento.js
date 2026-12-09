@@ -81,6 +81,7 @@ function showOrders(orders) {
       const result = await api.createConsolidatedCheckout(orderIds, cpf);
       if (!result?.id) throw new Error("O backend não retornou o identificador do checkout.");
       history.replaceState(null, "", `${location.pathname}?checkout=${encodeURIComponent(result.id)}`);
+      busy = false;
       await loadCheckout(false);
     } catch (error) {
       toast(error?.message || "Não foi possível criar o Pix consolidado.", "danger");
