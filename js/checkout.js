@@ -267,8 +267,10 @@ function bindCheckoutForm(cart, allowedMethods) {
 
       // Gateway online: redireciona direto para a tela de pagamento.
       if (ONLINE_METHODS.has(payload.payment_method)) {
-        const ids = (result.orders || [])
-          .map((o) => o.id)
+        const createdOrders = result.orders ||
+          (result.order ? [result.order] : result.id ? [{ id: result.id }] : []);
+        const ids = createdOrders
+          .map((order) => order.id)
           .filter(Boolean)
           .join(",");
 
