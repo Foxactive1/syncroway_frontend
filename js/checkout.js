@@ -2,18 +2,12 @@
    SyncroWay — checkout.js
    Finalização do carrinho: endereço, pagamento e criação de pedido.
 
-   Correções em relação à versão anterior:
-   • Frete exibido como linha no resumo (era só "Subtotal",
-     o usuário nunca via o total final antes de confirmar)
-   • Total final explícito = subtotal + frete × nº de lojas
-   • feeSection do form removida (redundante com o resumo)
-   • Spinner no botão "Confirmar pedido" (era disabled sem feedback)
-   • payment_method validado contra cfg.payment_methods (defesa
-     contra DOM manipulado ou config desatualizada)
-   • aria-busy no host + aria-live preparado para o anúncio de
-     sucesso/erro (checkout.html deve ter #sw-checkout-status)
-   • 401 no checkout → redirect para login (sessão expirada)
-   • item_count com fallback para items.length
+   Alinhado ao backend:
+   • Métodos vêm de GET /public-config → payment_methods
+     (cash sempre; pix e card_online quando o Asaas está habilitado)
+   • Pix e cartão online redirecionam para pagamento.html?ids=...
+   • Frete e total são calculados pelo servidor (/cart)
+   • 401 → login com retorno; método validado contra a config
    ═══════════════════════════════════════════════════════════════ */
 
 import { api, session } from "./api.js";
@@ -32,6 +26,22 @@ renderHeader("cart", { skipBadge: true });
 renderFooter();
 
 const host = document.getElementById("sw-checkout");
+
+// ═══════════════════════════════════════════════════════════
+// Constantes
+// ═══════════════════════════════════════════════════════════
+
+const PAYMENT_LABELS = {
+  pix: "Pix",
+  card_online: "Cartão online",
+  cash: "Dinheiro na entrega",
+};
+
+// Métodos que o contrato do backend aceita (PaymentMethod.ALL).
+const SUPPORTED_METHODS = ["pix", "card_online", "cash"];
+
+// Métodos que geram cobrança no gateway → seguem para pagamento.html.
+const ONLINE_METHODS = new Set(["pix", "card_online"]);
 
 // ═══════════════════════════════════════════════════════════
 // Helpers
@@ -58,13 +68,17 @@ function announce(message) {
   if (el) el.textContent = message;
 }
 
-const PAYMENT_LABELS = {
-  pix: "Pix",
-  card_online: "Cartão online",
-  cash: "Dinheiro na entrega",
-};
+/** Métodos exibidos: o que o backend informa, filtrado pelo que o front suporta. */
+function resolveMethods(cfg = {}) {
+  const fromConfig = Array.isArray(cfg.payment_methods)
+    ? cfg.payment_methods.filter((m) => SUPPORTED_METHODS.includes(m))
+    : [];
 
-const ONLINE_METHODS = new Set(["pix"]);
+  if (fromConfig.length) return fromConfig;
+
+  // Backend antigo sem payment_methods: deduz pela flag do Asaas.
+  return cfg.asaas_enabled ? ["pix", "card_online", "cash"] : ["cash"];
+}
 
 // ═══════════════════════════════════════════════════════════
 // Template principal
@@ -84,13 +98,7 @@ function render(cart, cfg = {}) {
   const subtotal = Number(cart.subtotal || 0);
   const grandTotal = Number(cart.total ?? subtotal + deliveryTotal);
 
-  // O backend aceita dinheiro sempre e Pix quando Asaas está habilitado.
-  // Boleto e cartão na entrega não fazem parte do contrato atual.
-  const methods = Array.isArray(cfg.payment_methods) && cfg.payment_methods.length
-    ? cfg.payment_methods.filter((method) => ["cash", "pix"].includes(method))
-    : cfg.asaas_enabled
-      ? ["pix", "cash"]
-      : ["cash"];
+  const methods = resolveMethods(cfg);
 
   host.innerHTML = `
   <div class="row g-3">
@@ -222,14 +230,14 @@ function render(cart, cfg = {}) {
     </div>
   </div>`;
 
-  bindCheckoutForm(cart, methods);
+  bindCheckoutForm(methods);
 }
 
 // ═══════════════════════════════════════════════════════════
 // Submit
 // ═══════════════════════════════════════════════════════════
 
-function bindCheckoutForm(cart, allowedMethods) {
+function bindCheckoutForm(allowedMethods) {
   const form = document.getElementById("sw-form");
   if (!form) return;
 
@@ -240,20 +248,19 @@ function bindCheckoutForm(cart, allowedMethods) {
 
     const button = form.querySelector('button[type="submit"]');
     const original = button.innerHTML;
-    button.disabled = true;
-    button.innerHTML = `<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Confirmando...`;
 
     const data = new FormData(form);
     const method = String(data.get("payment_method") || "");
 
-    // Defesa: se o backend mudou a config entre render e submit,
-    // ou se o DOM foi manipulado, não enviar método inválido.
+    // Defesa: se o DOM foi manipulado ou a config mudou entre render e
+    // submit, não envia método inválido.
     if (!allowedMethods.includes(method)) {
       toast("Forma de pagamento indisponível. Atualize a página.", "danger");
-      button.disabled = false;
-      button.innerHTML = original;
       return;
     }
+
+    button.disabled = true;
+    button.innerHTML = `<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Confirmando...`;
 
     const payload = {
       address: String(data.get("address") || "").trim(),
@@ -265,7 +272,7 @@ function bindCheckoutForm(cart, allowedMethods) {
       const result = await api.checkout(payload);
       refreshCartBadge({ force: true });
 
-      // Gateway online: redireciona direto para a tela de pagamento.
+      // Gateway online (Pix ou cartão): vai direto para a tela de pagamento.
       if (ONLINE_METHODS.has(payload.payment_method)) {
         const ids = (result.orders || [])
           .map((o) => o.id)
@@ -284,8 +291,7 @@ function bindCheckoutForm(cart, allowedMethods) {
 
       renderSuccess(result);
     } catch (error) {
-      // Sessão expirada durante o checkout: manda para login com
-      // retorno. Sem isso, o usuário vê só "Unauthorized".
+      // Sessão expirada durante o checkout: manda para login com retorno.
       if (error?.status === 401) {
         session.clear?.();
         window.location.href = "./entrar.html?next=%2Fcheckout.html";
@@ -332,7 +338,7 @@ function renderSuccess(result) {
     </div>
   </div>`;
 
-  // Foco no novo heading para SR reposicionar contexto.
+  // Foco no novo heading para leitores de tela reposicionarem o contexto.
   document.querySelector("#sw-checkout h2")?.focus?.();
 }
 
