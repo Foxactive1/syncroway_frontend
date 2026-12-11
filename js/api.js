@@ -356,7 +356,29 @@ export const api = {
   checkout: (payload) =>
     request("/checkout", { method: "POST", auth: true, body: payload }),
 
-  // ─── Pagamentos (uma cobrança por pedido) ─────────
+  // ─── Pagamento Pix consolidado ─────────────────────
+  createConsolidatedCheckout: (order_ids, cpf_cnpj) =>
+    request("/payments/checkouts", {
+      method: "POST",
+      auth: true,
+      body: { order_ids, cpf_cnpj },
+      timeout: PAYMENT_CREATE_TIMEOUT_MS,
+    }),
+
+  consolidatedCheckout: (id) =>
+    request(`/payments/checkouts/${id}`, {
+      auth: true,
+      timeout: PAYMENT_TIMEOUT_MS,
+    }),
+
+  consolidatedPix: (id) =>
+    request(`/payments/checkouts/${id}/pix`, {
+      auth: true,
+      timeout: PAYMENT_TIMEOUT_MS,
+    }),
+
+  // Rotas individuais permanecem disponíveis para compatibilidade
+  // com cobranças legadas já emitidas; novos pedidos usam o checkout acima.
   createPayment: (id, cpf_cnpj) =>
     request(`/payments/orders/${id}`, {
       method: "POST",
@@ -373,14 +395,6 @@ export const api = {
 
   pix: (id) =>
     request(`/payments/orders/${id}/pix`, {
-      auth: true,
-      timeout: PAYMENT_TIMEOUT_MS,
-    }),
-
-  // Consulta o gateway e sincroniza o estado local (pode retornar 429).
-  refreshPayment: (id) =>
-    request(`/payments/orders/${id}/refresh`, {
-      method: "POST",
       auth: true,
       timeout: PAYMENT_TIMEOUT_MS,
     }),
