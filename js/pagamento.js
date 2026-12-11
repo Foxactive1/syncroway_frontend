@@ -7,6 +7,7 @@ renderFooter();
 
 const host = document.getElementById("sw-payments");
 const params = new URLSearchParams(location.search);
+const paymentMethod = params.get("method") || "pix";
 let checkoutId = Number(params.get("checkout") || 0);
 const orderIds = [...new Set((params.get("ids") || "")
   .split(",").map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))].slice(0, 20);
@@ -184,9 +185,114 @@ async function loadCheckout(isPoll) {
   }
 }
 
+
+/* Cartão online: usa a página hospedada pelo Asaas por pedido/loja.
+   Dados do cartão nunca são coletados ou processados pelo SyncroWay. */
+function safeAsaasInvoice(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" &&
+      (url.hostname === "asaas.com" || url.hostname.endsWith(".asaas.com") ||
+       url.hostname === "asaas.com.br" || url.hostname.endsWith(".asaas.com.br"))
+      ? url.href : "";
+  } catch { return ""; }
+}
+
+async function initCardOnline() {
+  if (session.role !== "customer") {
+    setMessage("Entre como cliente para acessar seus pagamentos.", "info");
+    return;
+  }
+  if (!orderIds.length) {
+    setMessage("Nenhum pedido válido foi selecionado para pagamento.", "warning");
+    return;
+  }
+  let orders;
+  try {
+    orders = await Promise.all(orderIds.map((id) => api.order(id)));
+  } catch (error) {
+    setMessage(error?.message || "Não foi possível carregar os pedidos.", "danger");
+    return;
+  }
+  if (orders.some((order) => order.payment_method !== "card_online" ||
+      !["pending", "processing"].includes(order.payment_status))) {
+    setMessage("Os pedidos selecionados não estão pendentes para cartão online.", "warning");
+    return;
+  }
+  const total = orders.reduce((sum, order) => sum + Number(order.total ?? order.total_amount ?? 0), 0);
+  host.innerHTML = `
+    <section class="sw-panel p-3 p-md-4">
+      <h1 class="h5">Pagamento com cartão online</h1>
+      <p class="text-muted">O pagamento será concluído em ambiente seguro do Asaas. Para carrinhos com mais de uma loja, será gerada uma cobrança por pedido.</p>
+      <div class="d-flex justify-content-between mb-3"><strong>Total</strong><strong>${money(total)}</strong></div>
+      <form id="sw-card-form">
+        <label class="form-label" for="sw-card-cpf">CPF/CNPJ do pagador</label>
+        <input id="sw-card-cpf" name="cpf_cnpj" class="form-control mb-3"
+          inputmode="numeric" autocomplete="off" maxlength="18" required>
+        <button class="btn btn-primary" type="submit">Gerar cobrança segura</button>
+      </form>
+      <div id="sw-card-links" class="mt-3"></div>
+    </section>`;
+  const form = document.getElementById("sw-card-form");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const cpf = digitsOnly(new FormData(form).get("cpf_cnpj"));
+    if (![11, 14].includes(cpf.length) || /^(\d)\1+$/.test(cpf)) {
+      toast("Informe um CPF ou CNPJ válido.", "warning");
+      form.elements.cpf_cnpj.focus();
+      return;
+    }
+    busy = true;
+    const button = form.querySelector("button");
+    button.disabled = true;
+    button.textContent = "Preparando cobranças...";
+    try {
+      const links = [];
+      for (const order of orders) {
+        let payment = await api.createPayment(order.id, cpf);
+        if (!payment?.invoice_url && !payment?.payment?.invoice_url) {
+          payment = await api.payment(order.id);
+        }
+        const href = safeAsaasInvoice(payment?.invoice_url || payment?.payment?.invoice_url);
+        if (!href) throw new Error("O Asaas não retornou uma URL segura para o pedido " + order.id + ".");
+        links.push({ code: order.code || order.id, href });
+      }
+      const container = document.getElementById("sw-card-links");
+      container.replaceChildren();
+      for (const item of links) {
+        const row = document.createElement("div");
+        row.className = "d-flex justify-content-between align-items-center gap-2 border-top py-3";
+        const label = document.createElement("span");
+        label.textContent = "Pedido " + item.code;
+        const anchor = document.createElement("a");
+        anchor.className = "btn btn-primary btn-sm";
+        anchor.href = item.href;
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer";
+        anchor.textContent = "Pagar no Asaas";
+        row.append(label, anchor);
+        container.append(row);
+      }
+      form.remove();
+      announce("Cobranças seguras geradas. Conclua o pagamento no Asaas.");
+    } catch (error) {
+      toast(error?.message || "Não foi possível preparar o pagamento.", "danger");
+      button.disabled = false;
+      button.textContent = "Tentar novamente";
+    } finally {
+      busy = false;
+    }
+  });
+}
+
 async function init() {
   if (session.role !== "customer") {
     setMessage("Entre como cliente para acessar seus pagamentos.", "info");
+    return;
+  }
+  if (paymentMethod === "card_online") {
+    await initCardOnline();
     return;
   }
   if (checkoutId > 0) {
