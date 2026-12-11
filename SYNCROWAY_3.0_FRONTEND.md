@@ -3,12 +3,12 @@
 ## Checkout e pagamento
 
 - Checkout exibe frete por loja retornado pelo backend e não envia valores de frete como fonte de verdade.
-- Formas de pagamento visíveis neste fluxo: dinheiro na entrega e Pix quando `public-config.asaas_enabled` estiver habilitado.
+- Formas de pagamento: dinheiro e cartão na entrega; Pix consolidado e cartão online hospedado no Asaas quando `public-config.asaas_enabled` estiver habilitado.
 - Para Pix, o checkout cria os pedidos e envia seus IDs à página privada `pagamento.html?ids=...`.
 - A tela de pagamento valida que os pedidos estão pendentes e selecionados para Pix, solicita CPF/CNPJ uma única vez e cria um único checkout consolidado.
 - QR Code e Pix Copia e Cola são consultados pela API autenticada. O frontend nunca recebe nem armazena a API Key ou o token do webhook Asaas.
 - O estado final é obtido por `GET /payments/checkouts/:id`; o frontend não considera o retorno do navegador como confirmação financeira.
-- Não oferecemos boleto nem cartão online neste fluxo.
+- Não oferecemos boleto. Cartão online usa uma cobrança por pedido/loja e redireciona para a página hospedada pelo Asaas; nenhum dado de cartão é coletado no frontend.
 
 ## Contrato backend utilizado
 
