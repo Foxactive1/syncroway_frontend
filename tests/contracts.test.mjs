@@ -89,7 +89,7 @@ test('payment page uses one consolidated PIX checkout for selected orders', asyn
   assert.ok(payment.includes('QR Code Pix consolidado'));
   assert.ok(payment.includes('Copiar código Pix'));
   assert.ok(payment.includes('checkout.state === "paid"'));
-  assert.ok(checkout.includes('pagamento.html?ids='));
+  assert.ok(checkout.includes('pagamento.html?method='));
   assert.ok(checkout.includes('result.order ? [result.order]'));
   assert.ok(!payment.includes('renderBoletoContent'));
   assert.ok(payment.includes('initCardOnline'));
