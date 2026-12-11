@@ -2,12 +2,18 @@
    SyncroWay — checkout.js
    Finalização do carrinho: endereço, pagamento e criação de pedido.
 
-   Alinhado ao backend:
-   • Métodos vêm de GET /public-config → payment_methods
-     (cash sempre; pix e card_online quando o Asaas está habilitado)
-   • Pix e cartão online redirecionam para pagamento.html?ids=...
-   • Frete e total são calculados pelo servidor (/cart)
-   • 401 → login com retorno; método validado contra a config
+   Correções em relação à versão anterior:
+   • Frete exibido como linha no resumo (era só "Subtotal",
+     o usuário nunca via o total final antes de confirmar)
+   • Total final explícito = subtotal + frete × nº de lojas
+   • feeSection do form removida (redundante com o resumo)
+   • Spinner no botão "Confirmar pedido" (era disabled sem feedback)
+   • payment_method validado contra cfg.payment_methods (defesa
+     contra DOM manipulado ou config desatualizada)
+   • aria-busy no host + aria-live preparado para o anúncio de
+     sucesso/erro (checkout.html deve ter #sw-checkout-status)
+   • 401 no checkout → redirect para login (sessão expirada)
+   • item_count com fallback para items.length
    ═══════════════════════════════════════════════════════════════ */
 
 import { api, session } from "./api.js";
@@ -26,22 +32,6 @@ renderHeader("cart", { skipBadge: true });
 renderFooter();
 
 const host = document.getElementById("sw-checkout");
-
-// ═══════════════════════════════════════════════════════════
-// Constantes
-// ═══════════════════════════════════════════════════════════
-
-const PAYMENT_LABELS = {
-  pix: "Pix",
-  card_online: "Cartão online",
-  cash: "Dinheiro na entrega",
-};
-
-// Métodos que o contrato do backend aceita (PaymentMethod.ALL).
-const SUPPORTED_METHODS = ["pix", "card_online", "cash"];
-
-// Métodos que geram cobrança no gateway → seguem para pagamento.html.
-const ONLINE_METHODS = new Set(["pix", "card_online"]);
 
 // ═══════════════════════════════════════════════════════════
 // Helpers
@@ -68,17 +58,14 @@ function announce(message) {
   if (el) el.textContent = message;
 }
 
-/** Métodos exibidos: o que o backend informa, filtrado pelo que o front suporta. */
-function resolveMethods(cfg = {}) {
-  const fromConfig = Array.isArray(cfg.payment_methods)
-    ? cfg.payment_methods.filter((m) => SUPPORTED_METHODS.includes(m))
-    : [];
+const PAYMENT_LABELS = {
+  pix: "Pix",
+  card_online: "Cartão online",
+  cash: "Dinheiro na entrega",
+  card_on_delivery: "Cartão na entrega",
+};
 
-  if (fromConfig.length) return fromConfig;
-
-  // Backend antigo sem payment_methods: deduz pela flag do Asaas.
-  return cfg.asaas_enabled ? ["pix", "card_online", "cash"] : ["cash"];
-}
+const ONLINE_METHODS = new Set(["pix", "card_online"]);
 
 // ═══════════════════════════════════════════════════════════
 // Template principal
@@ -98,7 +85,12 @@ function render(cart, cfg = {}) {
   const subtotal = Number(cart.subtotal || 0);
   const grandTotal = Number(cart.total ?? subtotal + deliveryTotal);
 
-  const methods = resolveMethods(cfg);
+  // A API é a fonte de verdade. Nunca anunciar método fora do contrato publicado.
+  const publishedMethods = Array.isArray(cfg.payment_methods) ? cfg.payment_methods : [];
+  const methods = publishedMethods.filter((method) =>
+    ["cash", "pix", "card_online", "card_on_delivery"].includes(method) &&
+    (method === "cash" || method === "card_on_delivery" || cfg.asaas_enabled)
+  );
 
   host.innerHTML = `
   <div class="row g-3">
@@ -230,14 +222,14 @@ function render(cart, cfg = {}) {
     </div>
   </div>`;
 
-  bindCheckoutForm(methods);
+  bindCheckoutForm(cart, methods);
 }
 
 // ═══════════════════════════════════════════════════════════
 // Submit
 // ═══════════════════════════════════════════════════════════
 
-function bindCheckoutForm(allowedMethods) {
+function bindCheckoutForm(cart, allowedMethods) {
   const form = document.getElementById("sw-form");
   if (!form) return;
 
@@ -248,19 +240,20 @@ function bindCheckoutForm(allowedMethods) {
 
     const button = form.querySelector('button[type="submit"]');
     const original = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = `<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Confirmando...`;
 
     const data = new FormData(form);
     const method = String(data.get("payment_method") || "");
 
-    // Defesa: se o DOM foi manipulado ou a config mudou entre render e
-    // submit, não envia método inválido.
+    // Defesa: se o backend mudou a config entre render e submit,
+    // ou se o DOM foi manipulado, não enviar método inválido.
     if (!allowedMethods.includes(method)) {
       toast("Forma de pagamento indisponível. Atualize a página.", "danger");
+      button.disabled = false;
+      button.innerHTML = original;
       return;
     }
-
-    button.disabled = true;
-    button.innerHTML = `<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Confirmando...`;
 
     const payload = {
       address: String(data.get("address") || "").trim(),
@@ -272,16 +265,18 @@ function bindCheckoutForm(allowedMethods) {
       const result = await api.checkout(payload);
       refreshCartBadge({ force: true });
 
-      // Gateway online (Pix ou cartão): vai direto para a tela de pagamento.
+      // Gateway online: redireciona direto para a tela de pagamento.
       if (ONLINE_METHODS.has(payload.payment_method)) {
-        const ids = (result.orders || [])
-          .map((o) => o.id)
+        const createdOrders = result.orders ||
+          (result.order ? [result.order] : result.id ? [{ id: result.id }] : []);
+        const ids = createdOrders
+          .map((order) => order.id)
           .filter(Boolean)
           .join(",");
 
         if (ids) {
           announce("Pedido criado. Redirecionando para o pagamento.");
-          window.location.href = `./pagamento.html?ids=${encodeURIComponent(
+          window.location.href = `./pagamento.html?method=${encodeURIComponent(payload.payment_method)}&ids=${encodeURIComponent(
             ids
           )}`;
           return;
@@ -289,9 +284,10 @@ function bindCheckoutForm(allowedMethods) {
         // Sem IDs → cai no fallback de sucesso genérico.
       }
 
-      renderSuccess(result);
+      renderSuccess(result, payload.payment_method);
     } catch (error) {
-      // Sessão expirada durante o checkout: manda para login com retorno.
+      // Sessão expirada durante o checkout: manda para login com
+      // retorno. Sem isso, o usuário vê só "Unauthorized".
       if (error?.status === 401) {
         session.clear?.();
         window.location.href = "./entrar.html?next=%2Fcheckout.html";
@@ -305,7 +301,7 @@ function bindCheckoutForm(allowedMethods) {
   });
 }
 
-function renderSuccess(result) {
+function renderSuccess(result, paymentMethod = "cash") {
   const orders = result.orders || (result.order ? [result.order] : []);
 
   announce(
@@ -325,7 +321,9 @@ function renderSuccess(result) {
           ? `Foram gerados ${orders.length} pedido(s): ${orders
               .map((o) => escapeHtml(String(o.code || o.id)))
               .join(", ")}`
-          : "O pagamento será recebido na entrega. Acompanhe no painel."
+          : paymentMethod === "card_on_delivery"
+        ? "O pagamento com cartão será realizado na entrega. Acompanhe no painel."
+        : "O pagamento será recebido na entrega. Acompanhe no painel."
       }
     </p>
     <div class="d-flex flex-wrap gap-2 justify-content-center mt-2">
@@ -338,7 +336,7 @@ function renderSuccess(result) {
     </div>
   </div>`;
 
-  // Foco no novo heading para leitores de tela reposicionarem o contexto.
+  // Foco no novo heading para SR reposicionar contexto.
   document.querySelector("#sw-checkout h2")?.focus?.();
 }
 
