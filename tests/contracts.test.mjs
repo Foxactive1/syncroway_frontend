@@ -43,10 +43,11 @@ test('checkout uses cart freight totals and exposes only supported methods', asy
   assert.ok(src.includes('cart.delivery_fee'));
   assert.ok(src.includes('cart.total'));
   assert.ok(!src.includes('payload.delivery_fee'));
-  assert.ok(src.includes('["cash", "pix"]'));
-  assert.ok(!src.includes('card_on_delivery'));
+  assert.ok(src.includes('publishedMethods.filter'));
+  assert.ok(src.includes('card_on_delivery'));
+  assert.ok(src.includes('card_online'));
   assert.ok(!src.includes('boleto:'));
-  assert.ok(src.includes('pagamento.html?ids='));
+  assert.ok(src.includes('pagamento.html?method='));
 });
 
 test('SEO files are included in the static deployment and public pages are discoverable', async () => {
@@ -91,7 +92,9 @@ test('payment page uses one consolidated PIX checkout for selected orders', asyn
   assert.ok(checkout.includes('pagamento.html?ids='));
   assert.ok(checkout.includes('result.order ? [result.order]'));
   assert.ok(!payment.includes('renderBoletoContent'));
-  assert.ok(!payment.includes('card_online'));
+  assert.ok(payment.includes('initCardOnline'));
+  assert.ok(payment.includes('api.createPayment(order.id, cpf)'));
+  assert.ok(payment.includes('Pagar no Asaas'));
   assert.ok(html.includes('um único QR Code Pix'));
   assert.ok(!html.includes('boleto bancário'));
 });
