@@ -62,9 +62,10 @@ const PAYMENT_LABELS = {
   pix: "Pix",
   card_online: "Cartão online",
   cash: "Dinheiro na entrega",
+  card_on_delivery: "Cartão na entrega",
 };
 
-const ONLINE_METHODS = new Set(["pix"]);
+const ONLINE_METHODS = new Set(["pix", "card_online"]);
 
 // ═══════════════════════════════════════════════════════════
 // Template principal
@@ -84,13 +85,12 @@ function render(cart, cfg = {}) {
   const subtotal = Number(cart.subtotal || 0);
   const grandTotal = Number(cart.total ?? subtotal + deliveryTotal);
 
-  // O backend aceita dinheiro sempre e Pix quando Asaas está habilitado.
-  // Boleto e cartão na entrega não fazem parte do contrato atual.
-  const methods = Array.isArray(cfg.payment_methods) && cfg.payment_methods.length
-    ? cfg.payment_methods.filter((method) => ["cash", "pix"].includes(method))
-    : cfg.asaas_enabled
-      ? ["pix", "cash"]
-      : ["cash"];
+  // A API é a fonte de verdade. Nunca anunciar método fora do contrato publicado.
+  const publishedMethods = Array.isArray(cfg.payment_methods) ? cfg.payment_methods : [];
+  const methods = publishedMethods.filter((method) =>
+    ["cash", "pix", "card_online", "card_on_delivery"].includes(method) &&
+    (method === "cash" || method === "card_on_delivery" || cfg.asaas_enabled)
+  );
 
   host.innerHTML = `
   <div class="row g-3">
@@ -276,7 +276,7 @@ function bindCheckoutForm(cart, allowedMethods) {
 
         if (ids) {
           announce("Pedido criado. Redirecionando para o pagamento.");
-          window.location.href = `./pagamento.html?ids=${encodeURIComponent(
+          window.location.href = `./pagamento.html?method=${encodeURIComponent(payload.payment_method)}&ids=${encodeURIComponent(
             ids
           )}`;
           return;
@@ -284,7 +284,7 @@ function bindCheckoutForm(cart, allowedMethods) {
         // Sem IDs → cai no fallback de sucesso genérico.
       }
 
-      renderSuccess(result);
+      renderSuccess(result, payload.payment_method);
     } catch (error) {
       // Sessão expirada durante o checkout: manda para login com
       // retorno. Sem isso, o usuário vê só "Unauthorized".
@@ -301,7 +301,7 @@ function bindCheckoutForm(cart, allowedMethods) {
   });
 }
 
-function renderSuccess(result) {
+function renderSuccess(result, paymentMethod = "cash") {
   const orders = result.orders || (result.order ? [result.order] : []);
 
   announce(
@@ -321,7 +321,9 @@ function renderSuccess(result) {
           ? `Foram gerados ${orders.length} pedido(s): ${orders
               .map((o) => escapeHtml(String(o.code || o.id)))
               .join(", ")}`
-          : "O pagamento será recebido na entrega. Acompanhe no painel."
+          : paymentMethod === "card_on_delivery"
+        ? "O pagamento com cartão será realizado na entrega. Acompanhe no painel."
+        : "O pagamento será recebido na entrega. Acompanhe no painel."
       }
     </p>
     <div class="d-flex flex-wrap gap-2 justify-content-center mt-2">
