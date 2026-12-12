@@ -10,14 +10,14 @@ if (url.username || url.password || url.search || url.hash) {
   throw new Error('SYNCROWAY_API deve ser uma URL pública sem credenciais, query ou fragmento.');
 }
 
-const apiPath = url.pathname.replace(/\\/+$/, '');
+const apiPath = url.pathname.replace(/\/+$/, '');
 if (!apiPath || apiPath === '/') {
   url.pathname = '/api';
 } else if (apiPath !== '/api') {
   throw new Error('SYNCROWAY_API deve apontar para a raiz do host ou terminar em /api.');
 }
 
-const apiBase = `${url.origin}${url.pathname.replace(/\\/+$/, '')}`;
+const apiBase = `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
 
 await rm('dist', { recursive: true, force: true });
 await mkdir('dist');
@@ -30,5 +30,5 @@ for (const name of [
 }
 await writeFile(
   'dist/runtime-config.js',
-  `window.SYNCROWAY_API = ${JSON.stringify(apiBase)};\\n`
+  `window.SYNCROWAY_API = ${JSON.stringify(apiBase)};\n`
 );
