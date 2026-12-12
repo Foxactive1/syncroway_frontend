@@ -50,7 +50,7 @@ if (parsedUrl.username || parsedUrl.password || parsedUrl.search || parsedUrl.ha
   parsedUrl = new URL(fallback, window.location.origin);
 }
 
-const apiPath = parsedUrl.pathname.replace(/\\/+$/, "");
+const apiPath = parsedUrl.pathname.replace(/\/+$/, "");
 if (!apiPath || apiPath === "/") {
   parsedUrl.pathname = "/api";
 } else if (apiPath !== "/api") {
@@ -61,7 +61,7 @@ if (!apiPath || apiPath === "/") {
   parsedUrl = new URL(fallback, window.location.origin);
 }
 
-export const API_BASE = parsedUrl.href.replace(/\\/$/, "");
+export const API_BASE = parsedUrl.href.replace(/\/$/, "");
 
 export const CATEGORY_ICONS = Object.freeze({
   alimentacao: "bi-egg-fried",
