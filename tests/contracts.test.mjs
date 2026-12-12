@@ -98,3 +98,33 @@ test('payment page uses one consolidated PIX checkout for selected orders', asyn
   assert.ok(html.includes('um único QR Code Pix'));
   assert.ok(!html.includes('boleto bancário'));
 });
+
+
+test('API base normalizes the host root to the Flask /api prefix', async () => {
+  const src = (await readFile('js/config.js', 'utf8')).replaceAll('export const', 'var');
+  const ctx = {
+    URL,
+    console: { error: () => {} },
+    window: {
+      location: { hostname: 'market.example', origin: 'https://market.example' },
+      SYNCROWAY_API: 'https://api.example'
+    },
+    localStorage: { getItem: () => null }
+  };
+  runInNewContext(src, ctx);
+  assert.equal(ctx.API_BASE, 'https://api.example/api');
+
+  const alreadyPrefixed = {
+    ...ctx,
+    window: { ...ctx.window, SYNCROWAY_API: 'https://api.example/api/' }
+  };
+  runInNewContext(src, alreadyPrefixed);
+  assert.equal(alreadyPrefixed.API_BASE, 'https://api.example/api');
+});
+
+test('production build normalizes SYNCROWAY_API before writing runtime config', async () => {
+  const build = await readFile('scripts/build.mjs', 'utf8');
+  assert.ok(build.includes("url.pathname = '/api'"));
+  assert.ok(build.includes("apiPath !== '/api'"));
+  assert.ok(build.includes('JSON.stringify(apiBase)'));
+});
