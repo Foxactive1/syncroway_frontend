@@ -129,12 +129,20 @@ async function parse(response) {
   }
 
   if (!response.ok) {
-    const message =
+    const raw =
       data?.error ||
       data?.message ||
       data?.detail ||
-      `Falha na requisição (${response.status})`;
-    throw new ApiError(message, response.status);
+      "";
+    // Nunca exibir detalhe técnico cru (JSON do gateway, HTTP, ambiente)
+    // ao cliente; o backend já manda mensagem amigável, isto é a rede
+    // de segurança para respostas antigas ou inesperadas.
+    const message =
+      typeof raw === "string" && raw && !/[{}[\]]/.test(raw) &&
+      !/sandbox|invalid_value/i.test(raw)
+        ? raw
+        : "Não foi possível concluir a solicitação. Tente novamente ou pague com Pix.";
+    throw new ApiError(message, response.status, data?.code || null);
   }
 
   return data;
@@ -379,11 +387,13 @@ export const api = {
 
   // Rotas individuais permanecem disponíveis para compatibilidade
   // com cobranças legadas já emitidas; novos pedidos usam o checkout acima.
-  createPayment: (id, cpf_cnpj) =>
+  createPayment: (id, cpf_cnpj, order_ids) =>
     request(`/payments/orders/${id}`, {
       method: "POST",
       auth: true,
-      body: { cpf_cnpj },
+      // order_ids: lote completo do carrinho, para o backend validar o
+      // valor mínimo por pedido antes de gerar qualquer cobrança.
+      body: { cpf_cnpj, order_ids },
       timeout: PAYMENT_CREATE_TIMEOUT_MS,
     }),
 

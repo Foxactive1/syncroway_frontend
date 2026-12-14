@@ -220,10 +220,31 @@ async function initCardOnline() {
     return;
   }
   const total = orders.reduce((sum, order) => sum + Number(order.total ?? order.total_amount ?? 0), 0);
+  // Valor mínimo do Asaas por cobrança de cartão: como é uma cobrança
+  // por pedido/loja, a regra vale por pedido, não pelo total. Pré-valida
+  // o lote inteiro para não gerar cobranças parciais; o backend repete
+  // a mesma validação antes de chamar o gateway.
+  const CARD_MINIMUM = 20;
+  const belowMinimum = orders.filter(
+    (order) => Number(order.total ?? order.total_amount ?? 0) < CARD_MINIMUM);
+  if (belowMinimum.length) {
+    const details = belowMinimum.map((order) => {
+      const amount = Number(order.total ?? order.total_amount ?? 0);
+      return `o pedido ${escapeHtml(String(order.code || order.id))} está em ${money(amount)} (faltam ${money(CARD_MINIMUM - amount)})`;
+    }).join("; ");
+    host.innerHTML = `
+    <section class="sw-panel p-3 p-md-4">
+      <h1 class="h5">Pagamento com cartão online</h1>
+      ${alertBox(`O cartão online exige valor mínimo de ${money(CARD_MINIMUM)} por pedido, pois é gerada uma cobrança por loja: ${details}. Adicione itens dessa loja ou pague com Pix.`, "warning")}
+      <div class="d-flex justify-content-between"><strong>Total</strong><strong>${money(total)}</strong></div>
+    </section>`;
+    announce("Um ou mais pedidos estão abaixo do valor mínimo do cartão online.");
+    return;
+  }
   host.innerHTML = `
     <section class="sw-panel p-3 p-md-4">
       <h1 class="h5">Pagamento com cartão online</h1>
-      <p class="text-muted">O pagamento será concluído em ambiente seguro do Asaas. Para carrinhos com mais de uma loja, será gerada uma cobrança por pedido.</p>
+      <p class="text-muted">O pagamento será concluído em ambiente seguro do Asaas. Para carrinhos com mais de uma loja, será gerada uma cobrança por pedido, com valor mínimo de ${money(CARD_MINIMUM)} por pedido.</p>
       <div class="d-flex justify-content-between mb-3"><strong>Total</strong><strong>${money(total)}</strong></div>
       <form id="sw-card-form">
         <label class="form-label" for="sw-card-cpf">CPF/CNPJ do pagador</label>
@@ -250,7 +271,7 @@ async function initCardOnline() {
     try {
       const links = [];
       for (const order of orders) {
-        let payment = await api.createPayment(order.id, cpf);
+        let payment = await api.createPayment(order.id, cpf, orderIds);
         if (!payment?.invoice_url && !payment?.payment?.invoice_url) {
           payment = await api.payment(order.id);
         }

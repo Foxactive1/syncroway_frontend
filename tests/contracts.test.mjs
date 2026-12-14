@@ -93,7 +93,14 @@ test('payment page uses one consolidated PIX checkout for selected orders', asyn
   assert.ok(checkout.includes('result.order ? [result.order]'));
   assert.ok(!payment.includes('renderBoletoContent'));
   assert.ok(payment.includes('initCardOnline'));
-  assert.ok(payment.includes('api.createPayment(order.id, cpf)'));
+  assert.ok(payment.includes('api.createPayment(order.id, cpf, orderIds)'));
+  // Valor mínimo de R$ 20 por pedido no cartão, pré-validado no lote.
+  assert.ok(payment.includes('CARD_MINIMUM = 20'));
+  assert.ok(payment.includes('belowMinimum'));
+  assert.ok(payment.includes('valor mínimo de'));
+  assert.ok(api.includes('order_ids'));
+  // Erro cru do gateway nunca é exibido ao cliente.
+  assert.ok(api.includes('invalid_value'));
   assert.ok(payment.includes('Pagar no Asaas'));
   assert.ok(html.includes('um único QR Code Pix'));
   assert.ok(!html.includes('boleto bancário'));
