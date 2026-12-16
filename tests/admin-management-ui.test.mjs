@@ -36,3 +36,14 @@ test('admin overview and stores use labelled KPIs and store management actions',
   assert.ok(painel.includes('accepts_orders: !accepts'));
   assert.ok(api.includes('/admin/stores/${id}'));
 });
+
+test('admin overview cards are compact and all backend statuses are labelled', async () => {
+  const painel = await readFile('js/painel.js', 'utf8');
+  const css = await readFile('css/polish.css', 'utf8');
+
+  assert.ok(painel.includes('sw-overview-card'));
+  assert.ok(css.includes('.sw-finance-card.sw-overview-card'));
+  assert.ok(painel.includes('in_progress: "Em andamento"'));
+  assert.ok(painel.includes('under_review: "Em análise"'));
+  assert.ok(painel.includes('held: "Retido"'));
+});
