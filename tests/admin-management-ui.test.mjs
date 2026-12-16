@@ -18,3 +18,21 @@ test('admin management views use the supported finance, user and driver API cont
   assert.ok(painel.includes('api.adminUpdateDriver(id'));
   assert.ok(painel.includes('driver.driver_profile || driver'));
 });
+
+test('admin overview and stores use labelled KPIs and store management actions', async () => {
+  const painel = await readFile('js/painel.js', 'utf8');
+  const api = await readFile('js/api.js', 'utf8');
+
+  assert.ok(painel.includes('api.adminDashboard()'));
+  assert.ok(painel.includes('Motoristas disponíveis'));
+  assert.ok(painel.includes('Volume bruto pago (GMV)'));
+  assert.ok(painel.includes('Usuários por perfil'));
+  assert.ok(painel.includes('paymentMethodLabel(order.payment_method)'));
+  assert.ok(!painel.includes('dictBadges("Usuários por role"'));
+  assert.ok(painel.includes('api.adminStores()'));
+  assert.ok(painel.includes('Gestão de lojas'));
+  assert.ok(painel.includes('admin-store-active'));
+  assert.ok(painel.includes('admin-store-orders'));
+  assert.ok(painel.includes('accepts_orders: !accepts'));
+  assert.ok(api.includes('/admin/stores/${id}'));
+});

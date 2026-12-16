@@ -311,6 +311,8 @@ const ACTION_MAP = {
   "admin-driver-approve": ({ id, approved }) => api.adminUpdateDriver(id, { approved: !approved, ...(approved ? { available: false } : {}) }),
   "admin-driver-available": ({ id, available }) => api.adminUpdateDriver(id, { available: !available }),
   "admin-driver-active": ({ id, active }) => api.adminUpdateDriver(id, { active: !active, ...(active ? { available: false } : {}) }),
+  "admin-store-active": ({ id, active }) => api.adminUpdateStore(id, { active: !active }),
+  "admin-store-orders": ({ id, accepts }) => api.adminUpdateStore(id, { accepts_orders: !accepts }),
   "product-archive": ({ id }) => api.merchantArchiveProduct(id),
   "media-archive": ({ id }) => api.adminArchiveMediaAsset(id),
   "media-default": ({ id }) => api.adminUpdateMediaAsset(id, { is_default: true }),
@@ -342,6 +344,7 @@ function bindActionButtons(scope = document) {
         available: button.dataset.available === "true",
         active: button.dataset.active === "true",
         approved: button.dataset.approved === "true",
+        accepts: button.dataset.accepts === "true",
       };
 
       if (action === "product-adjust") {
@@ -778,13 +781,60 @@ async function viewDriverHistory() {
 
 async function viewAdminOverview() {
   const data = await api.adminDashboard();
-  return `${kpiCards(data.kpis || {})}
-    ${dictBadges("Usuários por role", data.users_by_role)}
-    ${dictBadges("Pedidos por status", data.orders_by_status)}
-    ${dictBadges("Entregas por status", data.deliveries_by_status)}
-    ${dataTable("Últimos pedidos", data.recent_orders || [], {
-      columns: ["code", "status", "payment_status", "total", "created_at"],
-    })}`;
+  const kpis = data.kpis || {};
+  const roleLabel = { customer: "Clientes", merchant: "Lojistas", provider: "Prestadores", driver: "Motoristas", admin: "Administradores" };
+  const cards = [
+    ["Usuários", Number(kpis.users || 0), "bi-people", "purple"],
+    ["Lojas", Number(kpis.stores || 0), "bi-shop", "blue"],
+    ["Pedidos", Number(kpis.orders || 0), "bi-bag-check", "green"],
+    ["Motoristas disponíveis", `${Number(kpis.available_drivers || 0)} de ${Number(kpis.drivers || 0)}`, "bi-bicycle", "amber"],
+    ["Volume bruto pago (GMV)", money(kpis.gross_revenue || 0), "bi-cart-check", "purple"],
+    ["Receita da plataforma", money(kpis.platform_revenue || 0), "bi-graph-up-arrow", "green"],
+  ];
+  const distribution = (title, dict, labels) => {
+    const entries = Object.entries(dict || {});
+    if (!entries.length) return "";
+    return `<div class="col-12 col-md-4"><div class="sw-panel p-3 h-100">
+      <h3 class="h6 mb-2">${escapeHtml(title)}</h3>
+      <div class="d-flex flex-wrap gap-1">${entries.map(([key, value]) =>
+        `<span class="badge text-bg-light border">${escapeHtml(labels[key] || key)}: <strong>${Number(value || 0)}</strong></span>`).join("")}</div>
+    </div></div>`;
+  };
+  const recent = data.recent_orders || [];
+  return `
+    <section class="sw-admin-intro sw-panel p-3 p-md-4 mb-3">
+      <span class="sw-admin-eyebrow">OPERAÇÃO · SYNCROWAY</span>
+      <h2 class="h4 mb-1 mt-1">Visão geral</h2>
+      <p class="text-muted small mb-0">Usuários, lojas, pedidos e receita da plataforma em um só lugar.</p>
+      <div class="row g-2 mt-2">
+        ${cards.map(([label, value, icon, tone]) => `
+          <div class="col-6 col-lg-4"><div class="sw-finance-card sw-finance-${tone}">
+            <span class="small"><i class="bi ${icon} me-1"></i>${escapeHtml(label)}</span>
+            <strong>${escapeHtml(String(value))}</strong>
+          </div></div>`).join("")}
+      </div>
+    </section>
+    <div class="row g-2 mb-3">
+      ${distribution("Usuários por perfil", data.users_by_role, roleLabel)}
+      ${distribution("Pedidos por status", data.orders_by_status, STATUS_LABEL)}
+      ${distribution("Entregas por status", data.deliveries_by_status, STATUS_LABEL)}
+    </div>
+    <section class="sw-panel p-3 mb-3">
+      <h3 class="h6 mb-2">Últimos pedidos</h3>
+      <div class="table-responsive"><table class="table table-hover align-middle small mb-0">
+        <thead><tr><th>Código</th><th>Status</th><th>Pagamento</th><th>Método</th><th class="text-end">Total</th><th>Criado em</th><th class="text-end">Ações</th></tr></thead>
+        <tbody>
+        ${recent.map((order) => `<tr>
+          <td><strong>${escapeHtml(order.code || `#${Number(order.id)}`)}</strong></td>
+          <td>${badge(order.status)}</td>
+          <td>${badge(order.payment_status)}</td>
+          <td>${escapeHtml(paymentMethodLabel(order.payment_method))}</td>
+          <td class="text-end">${money(order.total)}</td>
+          <td>${escapeHtml(shortDate(order.created_at))}</td>
+          <td class="text-end"><button class="btn btn-sm btn-outline-secondary" data-action="order-detail" data-id="${Number(order.id)}">Detalhes</button></td>
+        </tr>`).join("") || '<tr><td colspan="7" class="text-center text-muted py-4">Nenhum pedido ainda.</td></tr>'}
+        </tbody></table></div>
+    </section>`;
 }
 
 async function viewAdminFinance() {
@@ -1082,17 +1132,80 @@ async function viewAdminUsers() {
     </section>`;
 }
 
+function bindAdminStores(scope) {
+  scope.querySelector("#sw-store-search")?.addEventListener("change", (event) => { adminStoreState.query = event.target.value; refreshCurrentView(); });
+  scope.querySelector("#sw-store-status")?.addEventListener("change", (event) => { adminStoreState.status = event.target.value; refreshCurrentView(); });
+  scope.querySelector("#sw-store-clear")?.addEventListener("click", () => { Object.assign(adminStoreState, { query: "", status: "" }); refreshCurrentView(); });
+}
+
 async function viewAdminStores() {
   const rows = await api.adminStores();
-  const normalized = rows.map((s) => ({
-    id: s.id,
-    name: s.name,
-    owner: s.owner?.name || "—",
-    active: s.active,
-    city: s.city,
-    state: s.state,
-  }));
-  return dataTable("Lojas", normalized);
+  const filtered = rows.filter((store) => {
+    const q = adminStoreState.query.toLocaleLowerCase("pt-BR");
+    return (!q || [store.name, store.category, store.city, store.owner?.name, store.owner?.email, String(store.id)]
+      .some((v) => String(v || "").toLocaleLowerCase("pt-BR").includes(q)))
+      && (!adminStoreState.status
+        || (adminStoreState.status === "active" ? store.active === true
+          : adminStoreState.status === "inactive" ? store.active === false
+          : adminStoreState.status === "accepting" ? store.active === true && store.accepts_orders === true
+          : adminStoreState.status === "paused" ? store.accepts_orders !== true
+          : true));
+  });
+  const stats = {
+    total: rows.length,
+    active: rows.filter((s) => s.active === true).length,
+    accepting: rows.filter((s) => s.active === true && s.accepts_orders === true).length,
+    inactive: rows.filter((s) => s.active === false).length,
+  };
+  const commission = (store) => {
+    const rate = Number(store.commission_rate || 0);
+    const percent = rate > 0 && rate <= 1 ? rate * 100 : rate;
+    return `${percent.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`;
+  };
+  return `
+    <section class="sw-admin-intro sw-panel p-3 p-md-4 mb-3">
+      <span class="sw-admin-eyebrow">MARKETPLACE · LOJISTAS</span>
+      <h2 class="h4 mb-1 mt-1">Gestão de lojas</h2>
+      <p class="text-muted small mb-0">Situação cadastral, operação de pedidos, frete e comissão de cada loja.</p>
+      <div class="row g-2 mt-2">
+        ${[["Cadastradas", stats.total], ["Ativas", stats.active], ["Aceitando pedidos", stats.accepting], ["Inativas", stats.inactive]]
+          .map(([title, value]) => `<div class="col-6 col-md"><div class="sw-admin-mini-stat"><span>${title}</span><strong>${value}</strong></div></div>`).join("")}
+      </div>
+    </section>
+    <section class="sw-panel p-3 mb-3">
+      <div class="row g-2">
+        <div class="col-12 col-md-6"><label class="form-label small" for="sw-store-search">Pesquisar loja</label><input id="sw-store-search" class="form-control" value="${escapeHtml(adminStoreState.query)}" placeholder="Nome, categoria, cidade, dono ou ID"></div>
+        <div class="col-12 col-md-4"><label class="form-label small" for="sw-store-status">Situação</label><select id="sw-store-status" class="form-select">
+          <option value="" ${!adminStoreState.status ? "selected" : ""}>Todas</option>
+          <option value="active" ${adminStoreState.status === "active" ? "selected" : ""}>Ativas</option>
+          <option value="accepting" ${adminStoreState.status === "accepting" ? "selected" : ""}>Aceitando pedidos</option>
+          <option value="paused" ${adminStoreState.status === "paused" ? "selected" : ""}>Pedidos pausados</option>
+          <option value="inactive" ${adminStoreState.status === "inactive" ? "selected" : ""}>Inativas</option>
+        </select></div>
+        <div class="col-12 col-md-2 d-flex align-items-end"><button id="sw-store-clear" class="btn btn-outline-secondary w-100">Limpar</button></div>
+      </div>
+      <p class="small text-muted mt-3 mb-2">${filtered.length} de ${rows.length} lojas</p>
+      <div class="table-responsive"><table class="table table-hover align-middle small mb-0">
+        <thead><tr><th>Loja</th><th>Dono</th><th>Local</th><th>Operação</th><th>Situação</th><th class="text-end">Ações</th></tr></thead>
+        <tbody>
+        ${filtered.map((store) => {
+          const active = store.active === true;
+          const accepting = store.accepts_orders === true;
+          const cityState = [store.city, store.state].filter(Boolean).join("/");
+          return `<tr>
+            <td><strong>${escapeHtml(store.name || "—")}</strong><div class="text-muted">${escapeHtml(store.category || "Sem categoria")} · #${Number(store.id)}</div></td>
+            <td>${escapeHtml(store.owner?.name || "—")}<div class="text-muted">${escapeHtml(store.owner?.email || "E-mail não informado")}</div></td>
+            <td>${escapeHtml(cityState || "Não informado")}<div class="text-muted">${escapeHtml(store.address || "")}</div></td>
+            <td>Frete ${money(store.delivery_fee)}<div class="text-muted">Comissão ${commission(store)}</div></td>
+            <td>${active ? '<span class="badge text-bg-success">Ativa</span>' : '<span class="badge text-bg-danger">Inativa</span>'}
+              <div class="mt-1">${accepting ? '<span class="badge text-bg-success">Pedidos abertos</span>' : '<span class="badge text-bg-secondary">Pedidos pausados</span>'}</div></td>
+            <td class="text-end text-nowrap">
+              <button class="btn btn-sm btn-outline-primary" data-action="admin-store-orders" data-id="${Number(store.id)}" data-accepts="${accepting}" ${!active ? 'disabled title="Ative a loja antes de abrir pedidos"' : ""}>${accepting ? "Pausar pedidos" : "Abrir pedidos"}</button>
+              <button class="btn btn-sm ${active ? "btn-outline-danger" : "btn-outline-success"}" data-action="admin-store-active" data-id="${Number(store.id)}" data-active="${active}">${active ? "Desativar" : "Ativar"}</button>
+            </td></tr>`;
+        }).join("") || '<tr><td colspan="6" class="text-center text-muted py-4">Nenhuma loja encontrada para os filtros selecionados.</td></tr>'}
+        </tbody></table></div>
+    </section>`;
 }
 
 async function viewAdminDrivers() {
@@ -1778,6 +1891,7 @@ let mediaSearchTerm = "";
 const adminFinanceState = { period: "30d", dateFrom: "", dateTo: "" };
 const adminUserState = { query: "", role: "", active: "" };
 const adminDriverState = { query: "", status: "" };
+const adminStoreState = { query: "", status: "" };
 const adminTxState = { page: 0, pageSize: 50, status: "", type: "", orderId: "" };
 
 async function renderCurrentView() {
@@ -1814,6 +1928,7 @@ async function renderCurrentView() {
   bindAdminFinance(body);
   bindAdminUsers(body);
   bindAdminDrivers(body);
+  bindAdminStores(body);
 
   body.querySelector("#sw-provider-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
