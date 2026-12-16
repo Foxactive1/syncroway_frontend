@@ -307,6 +307,10 @@ const ACTION_MAP = {
   "delivery-complete": ({ id }) => api.driverUpdateDelivery(id, "delivered"),
 
   "transaction-settle": ({ id }) => api.adminSettleTransaction(id),
+  "admin-user-active": ({ id, active }) => api.adminUpdateUser(id, { active: !active }),
+  "admin-driver-approve": ({ id, approved }) => api.adminUpdateDriver(id, { approved: !approved, ...(approved ? { available: false } : {}) }),
+  "admin-driver-available": ({ id, available }) => api.adminUpdateDriver(id, { available: !available }),
+  "admin-driver-active": ({ id, active }) => api.adminUpdateDriver(id, { active: !active, ...(active ? { available: false } : {}) }),
   "product-archive": ({ id }) => api.merchantArchiveProduct(id),
   "media-archive": ({ id }) => api.adminArchiveMediaAsset(id),
   "media-default": ({ id }) => api.adminUpdateMediaAsset(id, { is_default: true }),
@@ -336,6 +340,8 @@ function bindActionButtons(scope = document) {
         stock: Number(button.dataset.stock || 0),
         url: button.dataset.url || "",
         available: button.dataset.available === "true",
+        active: button.dataset.active === "true",
+        approved: button.dataset.approved === "true",
       };
 
       if (action === "product-adjust") {
@@ -781,15 +787,87 @@ async function viewAdminOverview() {
 }
 
 async function viewAdminFinance() {
-  const data = await api.adminFinance({ period: "30d" });
-  return `${kpiCards({
-    gmv: data.gmv,
-    platform_revenue: data.platform_revenue,
-    delivery_fees: data.delivery_fees,
-    pending_receivables: data.pending_receivables,
-  })}
-  ${dictBadges("Pedidos", data.orders)}
-  ${dictBadges("Transações", data.transactions)}`;
+  const params = adminFinanceState.dateFrom || adminFinanceState.dateTo
+    ? { date_from: adminFinanceState.dateFrom, date_to: adminFinanceState.dateTo }
+    : { period: adminFinanceState.period };
+  const data = await api.adminFinance(params);
+  const period = data.period || {};
+  const cards = [
+    ["Volume bruto pago (GMV)", data.gmv, "bi-cart-check", "purple"],
+    ["Receita da plataforma", data.platform_revenue, "bi-graph-up-arrow", "green"],
+    ["Taxas de entrega", data.delivery_fees, "bi-bicycle", "blue"],
+    ["Recebíveis de pedidos pendentes", data.pending_receivables, "bi-hourglass-split", "amber"],
+    ["Repasses liquidados", data.transactions?.settled_amount, "bi-check-circle", "green"],
+    ["Repasses em aberto", data.transactions?.open_amount, "bi-clock-history", "amber"],
+  ];
+  return `
+    <section class="sw-admin-intro sw-panel p-3 p-md-4 mb-3">
+      <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
+        <div><span class="sw-admin-eyebrow">CONTROLADORIA · SYNCROWAY</span>
+          <h2 class="h4 mb-1 mt-1">Visão financeira</h2>
+          <p class="text-muted small mb-0">Acompanhe volume transacionado, receita própria e obrigações de repasse.</p></div>
+        <span class="badge text-bg-light border">Período: ${escapeHtml(period.date_from || "Todo o histórico")} até ${escapeHtml(period.date_to || "hoje")}</span>
+      </div>
+      <form id="sw-finance-filter" class="row g-2 align-items-end mt-2">
+        <div class="col-12 col-sm-4 col-lg-3"><label class="form-label small" for="sw-finance-period">Período rápido</label>
+          <select id="sw-finance-period" name="period" class="form-select">
+            <option value="7d" ${adminFinanceState.period==="7d"?"selected":""}>Últimos 7 dias</option>
+            <option value="30d" ${adminFinanceState.period==="30d"?"selected":""}>Últimos 30 dias</option>
+            <option value="90d" ${adminFinanceState.period==="90d"?"selected":""}>Últimos 90 dias</option>
+            <option value="all" ${adminFinanceState.period==="all"?"selected":""}>Todo o histórico</option>
+          </select></div>
+        <div class="col-6 col-sm-3 col-lg-2"><label class="form-label small" for="sw-finance-from">De</label><input id="sw-finance-from" name="date_from" type="date" class="form-control" value="${escapeHtml(adminFinanceState.dateFrom)}"></div>
+        <div class="col-6 col-sm-3 col-lg-2"><label class="form-label small" for="sw-finance-to">Até</label><input id="sw-finance-to" name="date_to" type="date" class="form-control" value="${escapeHtml(adminFinanceState.dateTo)}"></div>
+        <div class="col-12 col-sm-2"><button class="btn btn-primary w-100" type="submit"><i class="bi bi-funnel me-1"></i>Aplicar</button></div>
+      </form>
+    </section>
+    <div class="row g-3 mb-3">
+      ${cards.map(([label,value,icon,tone])=>`
+        <div class="col-6 col-xl-4"><article class="sw-finance-card sw-finance-${tone} h-100">
+          <div class="d-flex justify-content-between align-items-start gap-2"><span class="small">${label}</span><i class="bi ${icon}" aria-hidden="true"></i></div>
+          <strong>${money(Number(value || 0))}</strong>
+        </article></div>`).join("")}
+    </div>
+    <div class="row g-3 mb-3">
+      <div class="col-md-6"><section class="sw-panel p-3 h-100"><h3 class="h6 mb-3">Pedidos no período</h3>
+        <div class="d-flex justify-content-between py-2 border-bottom"><span class="text-muted small">Total de pedidos</span><strong>${Number(data.orders?.total || 0)}</strong></div>
+        <div class="d-flex justify-content-between py-2 border-bottom"><span class="text-muted small">Pagos</span><strong class="text-success">${Number(data.orders?.paid || 0)}</strong></div>
+        <div class="d-flex justify-content-between py-2"><span class="text-muted small">Pendentes</span><strong class="text-warning">${Number(data.orders?.pending || 0)}</strong></div>
+      </section></div>
+      <div class="col-md-6"><section class="sw-panel p-3 h-100"><h3 class="h6 mb-3">Conciliação de transações</h3>
+        <div class="d-flex justify-content-between py-2 border-bottom"><span class="text-muted small">Quantidade de transações</span><strong>${Number(data.transactions?.count || 0)}</strong></div>
+        <div class="d-flex justify-content-between py-2 border-bottom"><span class="text-muted small">Valor liquidado</span><strong class="text-success">${money(data.transactions?.settled_amount || 0)}</strong></div>
+        <div class="d-flex justify-content-between py-2"><span class="text-muted small">Valor pendente</span><strong class="text-warning">${money(data.transactions?.open_amount || 0)}</strong></div>
+      </section></div>
+    </div>
+    <section class="sw-panel p-3 mb-3">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div><h3 class="h6 mb-1">Detalhamento e conciliação</h3><p class="small text-muted mb-0">Consulte os lançamentos individuais, beneficiários e motivos de bloqueio antes de liquidar.</p></div>
+        <button class="btn btn-sm btn-outline-primary" type="button" data-view="transactions"><i class="bi bi-receipt me-1"></i>Abrir transações</button>
+      </div>
+      <div class="alert alert-info small mt-3 mb-0"><strong>Critério contábil:</strong> GMV representa o volume dos pedidos pagos; receita da plataforma representa as comissões registradas. Taxas de entrega e valores de repasse não são receita própria. A liquidação continua sujeita às regras do backend e ao status efetivo da entrega/pagamento.</div>
+    </section>`;
+}
+
+function bindAdminFinance(scope) {
+  scope.querySelector("#sw-finance-filter")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    adminFinanceState.period = String(form.get("period") || "30d");
+    adminFinanceState.dateFrom = String(form.get("date_from") || "");
+    adminFinanceState.dateTo = String(form.get("date_to") || "");
+    if (adminFinanceState.dateFrom || adminFinanceState.dateTo) adminFinanceState.period = "";
+    refreshCurrentView();
+  });
+  scope.querySelector('[data-view="transactions"]')?.addEventListener("click", () => {
+    currentView = "transactions";
+    document.querySelectorAll("#sw-tabs [data-view]").forEach((tab) => {
+      const active = tab.dataset.view === "transactions";
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", String(active));
+    });
+    renderCurrentView();
+  });
 }
 
 const TX_STATUS_OPTIONS = [
@@ -868,6 +946,80 @@ async function viewAdminTransactions() {
   </div>`;
 }
 
+function bindAdminUsers(scope) {
+  scope.querySelector("#sw-user-search")?.addEventListener("input", (event) => { adminUserState.query = event.target.value; refreshCurrentView(); });
+  scope.querySelector("#sw-user-role")?.addEventListener("change", (event) => { adminUserState.role = event.target.value; refreshCurrentView(); });
+  scope.querySelector("#sw-user-active")?.addEventListener("change", (event) => { adminUserState.active = event.target.value; refreshCurrentView(); });
+  scope.querySelector("#sw-user-clear")?.addEventListener("click", () => { Object.assign(adminUserState,{query:"",role:"",active:""}); refreshCurrentView(); });
+  scope.querySelector("#sw-user-create")?.addEventListener("click", () => openAdminUserModal());
+  scope.querySelectorAll('[data-action="admin-user-edit"]').forEach(button=>button.addEventListener("click",()=>openAdminUserModal({
+    id:Number(button.dataset.id),name:button.dataset.name||"",phone:button.dataset.phone||"",role:button.dataset.role||"customer",active:button.dataset.active==="true"
+  })));
+}
+
+function openAdminUserModal(user = null) {
+  document.getElementById("sw-admin-user-modal")?.remove();
+  const editing = Boolean(user);
+  const roleOptions = [["customer","Cliente"],["merchant","Lojista"],["provider","Prestador"],["admin","Administrador"]];
+  document.body.insertAdjacentHTML("beforeend",`
+    <div class="modal fade" id="sw-admin-user-modal" tabindex="-1" aria-hidden="true"><div class="modal-dialog modal-dialog-centered"><div class="modal-content">
+      <form id="sw-admin-user-form"><div class="modal-header"><h2 class="modal-title h5">${editing?"Editar usuário":"Novo usuário"}</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button></div>
+      <div class="modal-body"><div class="mb-3"><label class="form-label">Nome</label><input name="name" class="form-control" maxlength="120" required value="${escapeHtml(user?.name||"")}"></div>
+      ${editing?"":'<div class="mb-3"><label class="form-label">E-mail</label><input name="email" type="email" class="form-control" required></div>'}
+      <div class="mb-3"><label class="form-label">Telefone</label><input name="phone" class="form-control" maxlength="30" value="${escapeHtml(user?.phone||"")}"></div>
+      <div class="mb-3"><label class="form-label">Perfil</label><select name="role" class="form-select" ${editing?"":"required"}>${roleOptions.map(([value,label])=>`<option value="${value}" ${user?.role===value?"selected":""}>${label}</option>`).join("")}</select></div>
+      ${editing?'<div class="form-check"><input class="form-check-input" type="checkbox" name="active" id="sw-user-modal-active"><label class="form-check-label" for="sw-user-modal-active">Conta ativa</label></div>':'<div class="mb-2"><label class="form-label">Senha inicial</label><input name="password" type="password" minlength="8" class="form-control" required autocomplete="new-password"></div>'}
+      <p class="small text-muted mt-3 mb-0">Motoristas devem ser cadastrados no módulo Motoristas para registrar CNH, documento e veículo.</p><div class="small text-danger mt-2" id="sw-admin-user-error" role="alert"></div></div>
+      <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button><button class="btn btn-primary" type="submit">Salvar usuário</button></div></form>
+    </div></div></div>`);
+  const element=document.getElementById("sw-admin-user-modal");
+  if(editing) element.querySelector('[name="active"]').checked=user.active;
+  const modal=new bootstrap.Modal(element);modal.show();element.addEventListener("hidden.bs.modal",()=>element.remove());
+  element.querySelector("form").addEventListener("submit",async event=>{
+    event.preventDefault();const form=new FormData(event.currentTarget);const button=event.currentTarget.querySelector('[type="submit"]');button.disabled=true;
+    try{
+      if(editing) await api.adminUpdateUser(user.id,{name:String(form.get("name")||"").trim(),phone:String(form.get("phone")||"").trim()||null,role:String(form.get("role")),active:form.get("active")==="on"});
+      else await api.adminCreateUser({name:String(form.get("name")||"").trim(),email:String(form.get("email")||"").trim(),phone:String(form.get("phone")||"").trim()||null,role:String(form.get("role")),password:String(form.get("password")||"")});
+      modal.hide();toast(editing?"Usuário atualizado":"Usuário cadastrado","success");await refreshCurrentView();
+    }catch(error){element.querySelector("#sw-admin-user-error").textContent=error.message;button.disabled=false;}
+  });
+}
+
+function bindAdminDrivers(scope) {
+  scope.querySelector("#sw-driver-search")?.addEventListener("input",event=>{adminDriverState.query=event.target.value;refreshCurrentView();});
+  scope.querySelector("#sw-driver-status")?.addEventListener("change",event=>{adminDriverState.status=event.target.value;refreshCurrentView();});
+  scope.querySelector("#sw-driver-clear")?.addEventListener("click",()=>{Object.assign(adminDriverState,{query:"",status:""});refreshCurrentView();});
+  scope.querySelector("#sw-driver-create")?.addEventListener("click",()=>openAdminDriverModal());
+}
+
+function openAdminDriverModal() {
+  document.getElementById("sw-admin-driver-modal")?.remove();
+  document.body.insertAdjacentHTML("beforeend",`
+    <div class="modal fade" id="sw-admin-driver-modal" tabindex="-1" aria-hidden="true"><div class="modal-dialog modal-lg modal-dialog-centered"><div class="modal-content">
+      <form id="sw-admin-driver-form"><div class="modal-header"><h2 class="modal-title h5">Cadastrar motorista</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button></div>
+      <div class="modal-body"><div class="row g-3">
+        <div class="col-md-6"><label class="form-label">Nome completo</label><input name="name" class="form-control" maxlength="120" required></div>
+        <div class="col-md-6"><label class="form-label">E-mail</label><input name="email" type="email" class="form-control" required></div>
+        <div class="col-md-6"><label class="form-label">Telefone</label><input name="phone" class="form-control" maxlength="30"></div>
+        <div class="col-md-6"><label class="form-label">Senha inicial</label><input name="password" type="password" minlength="8" class="form-control" required autocomplete="new-password"></div>
+        <div class="col-md-6"><label class="form-label">CPF / documento</label><input name="document" class="form-control" required></div>
+        <div class="col-md-6"><label class="form-label">CNH</label><input name="license_number" class="form-control" required></div>
+        <div class="col-md-6"><label class="form-label">Tipo de veículo</label><select name="vehicle_type" class="form-select" required><option value="">Selecione</option><option value="motorcycle">Moto</option><option value="car">Carro</option><option value="bike">Bicicleta</option><option value="van">Van</option></select></div>
+        <div class="col-md-6"><label class="form-label">Placa</label><input name="vehicle_plate" class="form-control text-uppercase" maxlength="10" required></div>
+        <div class="col-12"><div class="form-check"><input class="form-check-input" type="checkbox" name="approved" id="sw-driver-approved"><label class="form-check-label" for="sw-driver-approved">Aprovar cadastro após criação</label></div></div>
+      </div><div class="small text-danger mt-3" id="sw-admin-driver-error" role="alert"></div><p class="small text-muted mt-2 mb-0">Dados documentais são enviados diretamente à API autenticada e não são exibidos na listagem.</p></div>
+      <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button><button class="btn btn-primary" type="submit">Cadastrar motorista</button></div></form>
+    </div></div></div>`);
+  const element=document.getElementById("sw-admin-driver-modal");const modal=new bootstrap.Modal(element);modal.show();element.addEventListener("hidden.bs.modal",()=>element.remove());
+  element.querySelector("form").addEventListener("submit",async event=>{
+    event.preventDefault();const form=new FormData(event.currentTarget);const button=event.currentTarget.querySelector('[type="submit"]');button.disabled=true;
+    try{
+      await api.adminCreateDriver({name:String(form.get("name")||"").trim(),email:String(form.get("email")||"").trim(),phone:String(form.get("phone")||"").trim()||null,password:String(form.get("password")||""),document:String(form.get("document")||"").trim(),license_number:String(form.get("license_number")||"").trim(),vehicle_type:String(form.get("vehicle_type")||""),vehicle_plate:String(form.get("vehicle_plate")||"").trim().toUpperCase(),approved:form.get("approved")==="on",available:false});
+      modal.hide();toast("Motorista cadastrado","success");await refreshCurrentView();
+    }catch(error){element.querySelector("#sw-admin-driver-error").textContent=error.message;button.disabled=false;}
+  });
+}
+
 function bindAdminTransactions(scope) {
   scope.querySelector("#sw-tx-filter")?.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -893,10 +1045,40 @@ function bindAdminTransactions(scope) {
 }
 
 async function viewAdminUsers() {
-  const rows = await api.adminUsers();
-  return dataTable("Usuários", rows, {
-    columns: ["id", "name", "email", "role", "active"],
+  const rows = await api.adminUsers({ limit: 200 });
+  const roles = [["","Todos os perfis"],["customer","Clientes"],["merchant","Lojistas"],["provider","Prestadores"],["driver","Motoristas"],["admin","Administradores"]];
+  const filtered = rows.filter((user) => {
+    const q = adminUserState.query.toLocaleLowerCase("pt-BR");
+    return (!q || [user.name,user.email,user.phone,String(user.id)].some(v=>String(v||"").toLocaleLowerCase("pt-BR").includes(q)))
+      && (!adminUserState.role || user.role === adminUserState.role)
+      && (adminUserState.active === "" || String(Boolean(user.active)) === adminUserState.active);
   });
+  const options = roles.map(([value,label])=>`<option value="${value}" ${adminUserState.role===value?"selected":""}>${label}</option>`).join("");
+  const counts = rows.reduce((acc,user)=>{acc[user.role]=(acc[user.role]||0)+1;return acc;},{});
+  const roleLabel = {customer:"Cliente",merchant:"Lojista",provider:"Prestador",driver:"Motorista",admin:"Administrador"};
+  return `
+    <section class="sw-admin-intro sw-panel p-3 p-md-4 mb-3">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2"><div><span class="sw-admin-eyebrow">ACESSOS E CADASTROS</span><h2 class="h4 mb-1 mt-1">Gestão de usuários</h2><p class="text-muted small mb-0">Pesquise contas, confira permissões e gerencie a situação cadastral.</p></div>
+        <button class="btn btn-primary" id="sw-user-create"><i class="bi bi-person-plus me-1"></i>Novo usuário</button></div>
+      <div class="row g-2 mt-2">
+        ${Object.entries(counts).map(([role,count])=>`<div class="col-6 col-md-4 col-xl"><div class="sw-admin-mini-stat"><span>${escapeHtml(roleLabel[role]||role)}</span><strong>${count}</strong></div></div>`).join("")}
+      </div>
+    </section>
+    <section class="sw-panel p-3 mb-3">
+      <div class="row g-2">
+        <div class="col-12 col-md-5"><label class="form-label small" for="sw-user-search">Pesquisar</label><input id="sw-user-search" class="form-control" value="${escapeHtml(adminUserState.query)}" placeholder="Nome, e-mail, telefone ou ID"></div>
+        <div class="col-6 col-md-3"><label class="form-label small" for="sw-user-role">Perfil</label><select id="sw-user-role" class="form-select">${options}</select></div>
+        <div class="col-6 col-md-2"><label class="form-label small" for="sw-user-active">Situação</label><select id="sw-user-active" class="form-select"><option value="" ${adminUserState.active===""?"selected":""}>Todas</option><option value="true" ${adminUserState.active==="true"?"selected":""}>Ativos</option><option value="false" ${adminUserState.active==="false"?"selected":""}>Inativos</option></select></div>
+        <div class="col-12 col-md-2 d-flex align-items-end"><button id="sw-user-clear" class="btn btn-outline-secondary w-100">Limpar filtros</button></div>
+      </div>
+      <div class="d-flex justify-content-between mt-3"><span class="small text-muted">${filtered.length} de ${rows.length} usuários</span><span class="small text-muted">Até 200 registros por consulta</span></div>
+      <div class="table-responsive mt-2"><table class="table table-hover align-middle small mb-0"><thead><tr><th>Usuário</th><th>Contato</th><th>Perfil</th><th>Situação</th><th class="text-end">Ações</th></tr></thead><tbody>
+        ${filtered.map(user=>`<tr><td><strong>${escapeHtml(user.name||"—")}</strong><div class="text-muted">#${Number(user.id)}</div></td><td>${escapeHtml(user.email||"—")}<div class="text-muted">${escapeHtml(user.phone||"Telefone não informado")}</div></td><td><span class="badge text-bg-light border">${escapeHtml(roleLabel[user.role]||user.role||"—")}</span></td><td>${user.active?'<span class="badge text-bg-success">Ativo</span>':'<span class="badge text-bg-secondary">Inativo</span>'}</td><td class="text-end text-nowrap">
+          <button class="btn btn-sm btn-outline-primary" data-action="admin-user-edit" data-id="${Number(user.id)}" data-name="${escapeHtml(user.name||"")}" data-phone="${escapeHtml(user.phone||"")}" data-role="${escapeHtml(user.role||"customer")}" data-active="${Boolean(user.active)}">Editar</button>
+          ${user.id!==session.user?.id?`<button class="btn btn-sm ${user.active?"btn-outline-danger":"btn-outline-success"}" data-action="admin-user-active" data-id="${Number(user.id)}" data-active="${Boolean(user.active)}">${user.active?"Desativar":"Ativar"}</button>`:'<span class="small text-muted ms-1">Sua conta</span>'}
+        </td></tr>`).join("") || '<tr><td colspan="5" class="text-center text-muted py-4">Nenhum usuário encontrado para os filtros selecionados.</td></tr>'}
+      </tbody></table></div>
+    </section>`;
 }
 
 async function viewAdminStores() {
@@ -914,17 +1096,43 @@ async function viewAdminStores() {
 
 async function viewAdminDrivers() {
   const rows = await api.adminDrivers();
-  const normalized = rows.map((u) => ({
-    id: u.id,
-    name: u.name,
-    email: u.email,
-    active: u.active,
-    available: u.driver_profile?.available,
-    approved: u.driver_profile?.approved,
-    vehicle: u.driver_profile?.vehicle_type,
-    plate: u.driver_profile?.vehicle_plate,
-  }));
-  return dataTable("Motoristas", normalized);
+  const filtered = rows.filter((driver) => {
+    const profile = driver.driver_profile || driver;
+    const q = adminDriverState.query.toLocaleLowerCase("pt-BR");
+    return (!q || [driver.name,driver.email,driver.phone,profile.vehicle_plate,profile.document,String(driver.id)].some(v=>String(v||"").toLocaleLowerCase("pt-BR").includes(q)))
+      && (!adminDriverState.status || (adminDriverState.status==="approved" ? profile.approved===true : adminDriverState.status==="pending" ? profile.approved!==true : adminDriverState.status==="available" ? profile.available===true : adminDriverState.status==="unavailable" ? profile.available!==true : adminDriverState.status==="inactive" ? driver.active===false : true));
+  });
+  const profiles = rows.map(driver=>driver.driver_profile||driver);
+  const stats = {
+    total: rows.length,
+    approved: profiles.filter(profile=>profile.approved===true).length,
+    waiting: profiles.filter(profile=>profile.approved!==true).length,
+    available: profiles.filter(profile=>profile.available===true).length,
+    inactive: rows.filter(driver=>driver.active===false).length
+  };
+  const label = {car:"Carro",motorcycle:"Moto",bike:"Bicicleta",van:"Van"};
+  return `
+    <section class="sw-admin-intro sw-panel p-3 p-md-4 mb-3">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2"><div><span class="sw-admin-eyebrow">OPERAÇÃO LOGÍSTICA</span><h2 class="h4 mb-1 mt-1">Central de motoristas</h2><p class="text-muted small mb-0">Aprovação cadastral, disponibilidade e situação dos entregadores.</p></div>
+        <button class="btn btn-primary" id="sw-driver-create"><i class="bi bi-person-plus me-1"></i>Cadastrar motorista</button></div>
+      <div class="row g-2 mt-2">
+        ${[["Cadastrados",stats.total,"total"],["Aprovados",stats.approved,"approved"],["Aguardando aprovação",stats.waiting,"waiting"],["Disponíveis",stats.available,"available"],["Inativos",stats.inactive,"inactive"]].map(([title,value,key])=>`<div class="col-6 col-md"><div class="sw-admin-mini-stat"><span>${title}</span><strong>${value}</strong></div></div>`).join("")}
+      </div>
+    </section>
+    <section class="sw-panel p-3 mb-3">
+      <div class="row g-2"><div class="col-12 col-md-6"><label class="form-label small" for="sw-driver-search">Pesquisar motorista</label><input id="sw-driver-search" class="form-control" value="${escapeHtml(adminDriverState.query)}" placeholder="Nome, e-mail, placa, documento ou ID"></div>
+      <div class="col-12 col-md-4"><label class="form-label small" for="sw-driver-status">Situação</label><select id="sw-driver-status" class="form-select">
+        <option value="" ${!adminDriverState.status?"selected":""}>Todos</option><option value="approved" ${adminDriverState.status==="approved"?"selected":""}>Aprovados</option><option value="pending" ${adminDriverState.status==="pending"?"selected":""}>Aguardando aprovação</option><option value="available" ${adminDriverState.status==="available"?"selected":""}>Disponíveis</option><option value="unavailable" ${adminDriverState.status==="unavailable"?"selected":""}>Indisponíveis</option><option value="inactive" ${adminDriverState.status==="inactive"?"selected":""}>Inativos</option>
+      </select></div><div class="col-12 col-md-2 d-flex align-items-end"><button id="sw-driver-clear" class="btn btn-outline-secondary w-100">Limpar</button></div></div>
+      <p class="small text-muted mt-3 mb-2">${filtered.length} de ${rows.length} motoristas</p>
+      <div class="table-responsive"><table class="table table-hover align-middle small mb-0"><thead><tr><th>Motorista</th><th>Veículo</th><th>Cadastro</th><th>Disponibilidade</th><th>Conta</th><th class="text-end">Ações</th></tr></thead><tbody>
+      ${filtered.map(driver=>{const profile=driver.driver_profile||driver;const approved=profile.approved===true;const available=profile.available===true;const active=driver.active!==false;return `<tr><td><strong>${escapeHtml(driver.name||"—")}</strong><div class="text-muted">${escapeHtml(driver.email||"—")}</div><div class="text-muted">#${Number(driver.id)}</div></td><td>${escapeHtml(label[profile.vehicle_type]||profile.vehicle_type||"Não informado")}<div class="text-muted">${escapeHtml(profile.vehicle_plate||"Placa não informada")}</div></td><td>${approved?'<span class="badge text-bg-success">Aprovado</span>':'<span class="badge text-bg-warning">Pendente</span>'}</td><td>${available?'<span class="badge text-bg-success">Disponível</span>':'<span class="badge text-bg-secondary">Indisponível</span>'}</td><td>${active?'<span class="badge text-bg-success">Ativa</span>':'<span class="badge text-bg-danger">Inativa</span>'}</td><td class="text-end text-nowrap">
+        <button class="btn btn-sm ${approved?"btn-outline-warning":"btn-outline-success"}" data-action="admin-driver-approve" data-id="${Number(driver.id)}" data-approved="${approved}">${approved?"Revogar aprovação":"Aprovar"}</button>
+        <button class="btn btn-sm btn-outline-primary" data-action="admin-driver-available" data-id="${Number(driver.id)}" data-available="${available}" ${!approved||!active?"disabled title=\"Aprove e ative o cadastro antes de disponibilizar\"":""}>${available?"Tornar indisponível":"Disponibilizar"}</button>
+        <button class="btn btn-sm ${active?"btn-outline-danger":"btn-outline-success"}" data-action="admin-driver-active" data-id="${Number(driver.id)}" data-active="${active}">${active?"Desativar":"Ativar"}</button>
+      </td></tr>`}).join("") || '<tr><td colspan="6" class="text-center text-muted py-4">Nenhum motorista encontrado.</td></tr>'}
+      </tbody></table></div>
+    </section>`;
 }
 
 async function viewAdminDeliveries() {
@@ -1566,6 +1774,9 @@ const VIEWS = {
 // abaixo, criando TDZ se algum dia load() fosse movido para cima.
 let currentView = "";
 let mediaSearchTerm = "";
+const adminFinanceState = { period: "30d", dateFrom: "", dateTo: "" };
+const adminUserState = { query: "", role: "", active: "" };
+const adminDriverState = { query: "", status: "" };
 const adminTxState = { page: 0, pageSize: 50, status: "", type: "", orderId: "" };
 
 async function renderCurrentView() {
@@ -1599,6 +1810,9 @@ async function renderCurrentView() {
   bindCustomActions(body);
   bindMediaLibrary(body);
   bindAdminTransactions(body);
+  bindAdminFinance(body);
+  bindAdminUsers(body);
+  bindAdminDrivers(body);
 
   body.querySelector("#sw-provider-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
