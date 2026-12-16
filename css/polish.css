@@ -562,8 +562,15 @@ body {
 #sw-admin-driver-modal .modal-header { border-bottom-color: #eeedf4; }
 #sw-admin-user-modal .modal-footer,
 #sw-admin-driver-modal .modal-footer { border-top-color: #eeedf4; }
+/* Cards da Visão geral: compactos, sem o vazio herdado do Financeiro. */
+.sw-finance-card.sw-overview-card {
+  justify-content: flex-start;
+  gap: .35rem;
+  min-height: 0;
+}
 @media (max-width: 575.98px) {
   .sw-finance-card { min-height: 118px; padding: .85rem; border-radius: 14px; }
+  .sw-finance-card.sw-overview-card { min-height: 0; }
   .sw-finance-card strong { font-size: 1.1rem; }
   #sw-body .table { min-width: 760px; }
 }

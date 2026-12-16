@@ -98,6 +98,9 @@ const STATUS_LABEL = {
   completed: "Concluído",
   cancelled: "Cancelado",
   paid: "Pago",
+  held: "Retido",
+  in_progress: "Em andamento",
+  under_review: "Em análise",
   failed: "Falhou",
   refunded: "Reembolsado",
   awaiting_driver: "Aguardando motorista",
@@ -118,6 +121,9 @@ const STATUS_BADGE = {
   completed: "text-bg-success",
   cancelled: "text-bg-danger",
   paid: "text-bg-success",
+  held: "text-bg-warning",
+  in_progress: "text-bg-info",
+  under_review: "text-bg-warning",
   failed: "text-bg-danger",
   refunded: "text-bg-secondary",
   awaiting_driver: "text-bg-warning",
@@ -808,7 +814,7 @@ async function viewAdminOverview() {
       <p class="text-muted small mb-0">Usuários, lojas, pedidos e receita da plataforma em um só lugar.</p>
       <div class="row g-2 mt-2">
         ${cards.map(([label, value, icon, tone]) => `
-          <div class="col-6 col-lg-4"><div class="sw-finance-card sw-finance-${tone}">
+          <div class="col-6 col-lg-4"><div class="sw-finance-card sw-overview-card sw-finance-${tone} h-100">
             <span class="small"><i class="bi ${icon} me-1"></i>${escapeHtml(label)}</span>
             <strong>${escapeHtml(String(value))}</strong>
           </div></div>`).join("")}
