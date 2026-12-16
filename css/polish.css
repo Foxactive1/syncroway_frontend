@@ -503,3 +503,67 @@ body {
     background: var(--sw-primary-soft);
   }
 }
+
+
+/* ═══════════════════════════════════════════════════════════════
+   Painel administrativo — módulos Financeiro, Usuários e Motoristas
+   ═══════════════════════════════════════════════════════════════ */
+.sw-admin-intro {
+  background: radial-gradient(circle at 92% 0, rgba(100, 70, 220, .09), transparent 34%), #fff;
+}
+.sw-admin-eyebrow {
+  color: #6545c8;
+  font-size: .67rem;
+  font-weight: 850;
+  letter-spacing: .13em;
+}
+.sw-admin-mini-stat {
+  display: flex;
+  flex-direction: column;
+  gap: .2rem;
+  min-height: 70px;
+  padding: .7rem .8rem;
+  background: #f8f7fc;
+  border: 1px solid #ebe8f5;
+  border-radius: 13px;
+}
+.sw-admin-mini-stat span {
+  color: #77738a;
+  font-size: .72rem;
+  line-height: 1.25;
+}
+.sw-admin-mini-stat strong {
+  color: #251b43;
+  font-size: 1.25rem;
+  line-height: 1.2;
+}
+.sw-finance-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1.25rem;
+  min-height: 132px;
+  padding: 1rem;
+  color: #fff;
+  border: 1px solid rgba(255,255,255,.16);
+  border-radius: 17px;
+  box-shadow: 0 10px 25px rgba(30, 22, 65, .08);
+}
+.sw-finance-card .small { color: rgba(255,255,255,.82); font-weight: 650; }
+.sw-finance-card i { font-size: 1.15rem; opacity: .9; }
+.sw-finance-card strong { font-size: clamp(1.2rem, 2.2vw, 1.65rem); letter-spacing: -.035em; }
+.sw-finance-purple { background: linear-gradient(135deg,#39216f,#6544bd); }
+.sw-finance-green { background: linear-gradient(135deg,#12634f,#1a9877); }
+.sw-finance-blue { background: linear-gradient(135deg,#164a75,#287fba); }
+.sw-finance-amber { background: linear-gradient(135deg,#765018,#b27b27); }
+#sw-admin-user-modal .modal-content,
+#sw-admin-driver-modal .modal-content { border: 0; border-radius: 18px; box-shadow: 0 22px 65px rgba(23,15,52,.2); }
+#sw-admin-user-modal .modal-header,
+#sw-admin-driver-modal .modal-header { border-bottom-color: #eeedf4; }
+#sw-admin-user-modal .modal-footer,
+#sw-admin-driver-modal .modal-footer { border-top-color: #eeedf4; }
+@media (max-width: 575.98px) {
+  .sw-finance-card { min-height: 118px; padding: .85rem; border-radius: 14px; }
+  .sw-finance-card strong { font-size: 1.1rem; }
+  #sw-body .table { min-width: 760px; }
+}

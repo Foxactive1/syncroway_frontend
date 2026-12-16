@@ -609,6 +609,9 @@ export const api = {
   adminUsers: (params = {}) =>
     request(`/admin/users${withQuery(params)}`, { auth: true }),
 
+  adminUpdateUser: (id, payload) =>
+    request(`/admin/users/${id}`, { method: "PATCH", auth: true, body: payload }),
+
   adminCreateDriver: (payload) =>
     request("/admin/drivers", { method: "POST", auth: true, body: payload }),
 
