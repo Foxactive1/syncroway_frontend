@@ -356,6 +356,7 @@ function bindActionButtons(scope = document) {
         openPaymentModal(payload.id, payload.value);
         return;
       }
+      if (action === "admin-user-edit") return;
 
       button.disabled = true;
       try {
@@ -797,8 +798,8 @@ async function viewAdminFinance() {
     ["Receita da plataforma", data.platform_revenue, "bi-graph-up-arrow", "green"],
     ["Taxas de entrega", data.delivery_fees, "bi-bicycle", "blue"],
     ["Recebíveis de pedidos pendentes", data.pending_receivables, "bi-hourglass-split", "amber"],
-    ["Repasses liquidados", data.transactions?.settled_amount, "bi-check-circle", "green"],
-    ["Repasses em aberto", data.transactions?.open_amount, "bi-clock-history", "amber"],
+    ["Transações liquidadas", data.transactions?.settled_amount, "bi-check-circle", "green"],
+    ["Transações pendentes", data.transactions?.open_amount, "bi-clock-history", "amber"],
   ];
   return `
     <section class="sw-admin-intro sw-panel p-3 p-md-4 mb-3">
@@ -947,7 +948,7 @@ async function viewAdminTransactions() {
 }
 
 function bindAdminUsers(scope) {
-  scope.querySelector("#sw-user-search")?.addEventListener("input", (event) => { adminUserState.query = event.target.value; refreshCurrentView(); });
+  scope.querySelector("#sw-user-search")?.addEventListener("change", (event) => { adminUserState.query = event.target.value; refreshCurrentView(); });
   scope.querySelector("#sw-user-role")?.addEventListener("change", (event) => { adminUserState.role = event.target.value; refreshCurrentView(); });
   scope.querySelector("#sw-user-active")?.addEventListener("change", (event) => { adminUserState.active = event.target.value; refreshCurrentView(); });
   scope.querySelector("#sw-user-clear")?.addEventListener("click", () => { Object.assign(adminUserState,{query:"",role:"",active:""}); refreshCurrentView(); });
@@ -986,7 +987,7 @@ function openAdminUserModal(user = null) {
 }
 
 function bindAdminDrivers(scope) {
-  scope.querySelector("#sw-driver-search")?.addEventListener("input",event=>{adminDriverState.query=event.target.value;refreshCurrentView();});
+  scope.querySelector("#sw-driver-search")?.addEventListener("change",event=>{adminDriverState.query=event.target.value;refreshCurrentView();});
   scope.querySelector("#sw-driver-status")?.addEventListener("change",event=>{adminDriverState.status=event.target.value;refreshCurrentView();});
   scope.querySelector("#sw-driver-clear")?.addEventListener("click",()=>{Object.assign(adminDriverState,{query:"",status:""});refreshCurrentView();});
   scope.querySelector("#sw-driver-create")?.addEventListener("click",()=>openAdminDriverModal());
