@@ -624,6 +624,8 @@ export const api = {
   adminOrders: (params = {}) =>
     request(`/admin/orders${withQuery(params)}`, { auth: true }),
 
+  adminOrder: (id) => request(`/admin/orders/${id}`, { auth: true }),
+
   adminDeliveries: (params = {}) =>
     request(`/admin/deliveries${withQuery(params)}`, { auth: true }),
 

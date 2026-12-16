@@ -26,6 +26,12 @@ import {
   attachMoneyMask,
   toast,
 } from "./ui.js";
+import {
+  formatAddress,
+  settleState,
+  transactionParams,
+  paymentMethodLabel,
+} from "./admin-helpers.js";
 
 renderHeader("panel");
 renderFooter();
@@ -334,6 +340,10 @@ function bindActionButtons(scope = document) {
 
       if (action === "product-adjust") {
         openAdjustmentModal(payload.id, payload.name, payload.stock);
+        return;
+      }
+      if (action === "order-detail") {
+        openOrderDetailModal(payload.id);
         return;
       }
       if (action === "manage-payment") {
@@ -782,22 +792,103 @@ async function viewAdminFinance() {
   ${dictBadges("Transações", data.transactions)}`;
 }
 
+const TX_STATUS_OPTIONS = [
+  ["", "Todos os status"],
+  ["pending", "Pendente"],
+  ["settled", "Liquidado"],
+  ["refunded", "Reembolsado"],
+  ["failed", "Falhou"],
+];
+const TX_TYPE_OPTIONS = [
+  ["", "Todos os tipos"],
+  ["commission", "Comissão"],
+  ["store_receivable", "Repasse à loja"],
+  ["provider_receivable", "Repasse ao prestador"],
+  ["delivery_fee", "Taxa de entrega"],
+  ["refund", "Reembolso"],
+];
+
 async function viewAdminTransactions() {
-  const rows = await api.adminTransactions({ limit: 200 });
-  return dataTable("Transações", rows, {
-    columns: [
-      "id",
-      "order_id",
-      "type",
-      "amount",
-      "beneficiary",
-      "status",
-      "created_at",
-    ],
-    actions: (row) =>
-      row.status === "pending"
-        ? `<button class="btn btn-sm btn-outline-success" data-action="transaction-settle" data-id="${row.id}">Liquidar</button>`
-        : "",
+  const fetched = await api.adminTransactions(transactionParams(adminTxState));
+  const hasNext = fetched.length > adminTxState.pageSize;
+  const rows = fetched.slice(0, adminTxState.pageSize);
+  const options = (list, current) =>
+    list
+      .map(
+        ([value, label]) =>
+          `<option value="${value}"${value === current ? " selected" : ""}>${label}</option>`
+      )
+      .join("");
+  const action = (row) => {
+    const state = settleState(row);
+    if (state.enabled) {
+      return `<button class="btn btn-sm btn-outline-success" data-action="transaction-settle" data-id="${row.id}">Liquidar</button>`;
+    }
+    return `<button class="btn btn-sm btn-outline-secondary" disabled title="${escapeHtml(state.reason)}">Liquidar</button>
+      <div class="small text-muted mt-1">${escapeHtml(state.reason)}</div>`;
+  };
+  return `<div class="sw-panel p-3 mb-3">
+    <h2 class="h6">Transações</h2>
+    <form id="sw-tx-filter" class="row g-2 mb-3">
+      <div class="col-6 col-md-3"><label class="form-label small">Status</label>
+        <select name="status" class="form-select form-select-sm">${options(TX_STATUS_OPTIONS, adminTxState.status)}</select></div>
+      <div class="col-6 col-md-3"><label class="form-label small">Tipo</label>
+        <select name="type" class="form-select form-select-sm">${options(TX_TYPE_OPTIONS, adminTxState.type)}</select></div>
+      <div class="col-6 col-md-3"><label class="form-label small">Pedido (número)</label>
+        <input name="order_id" type="number" min="1" class="form-control form-control-sm" value="${escapeHtml(adminTxState.orderId)}" placeholder="Ex.: 30"></div>
+      <div class="col-6 col-md-3 d-flex align-items-end gap-2">
+        <button class="btn btn-sm btn-primary" type="submit">Filtrar</button>
+        <button class="btn btn-sm btn-outline-secondary" type="button" id="sw-tx-clear">Limpar</button></div>
+    </form>
+    ${
+      rows.length
+        ? `<div class="table-responsive"><table class="table table-sm align-middle small mb-0">
+      <thead><tr><th>Pedido</th><th>Tipo</th><th>Beneficiário</th><th>Valor</th><th>Status</th><th>Criada em</th><th class="text-end">Ação</th></tr></thead>
+      <tbody>${rows
+        .map(
+          (row) => `<tr>
+            <td>${escapeHtml(row.order_id ?? "—")}</td>
+            <td>${escapeHtml(row.type ?? "—")}</td>
+            <td>${escapeHtml(row.beneficiary ?? "—")}</td>
+            <td>${money(row.amount)}</td>
+            <td>${badge(row.status)}</td>
+            <td>${escapeHtml(shortDate(row.created_at))}</td>
+            <td class="text-end">${action(row)}</td></tr>`
+        )
+        .join("")}</tbody></table></div>`
+        : '<p class="small text-muted mb-0">Nenhuma transação encontrada com esses filtros.</p>'
+    }
+    <div class="d-flex justify-content-between align-items-center mt-3">
+      <span class="small text-muted">Página ${adminTxState.page + 1} · ${rows.length} transação(ões) nesta página</span>
+      <span class="d-flex gap-2">
+        <button class="btn btn-sm btn-outline-secondary" id="sw-tx-prev" ${adminTxState.page === 0 ? "disabled" : ""}>Anterior</button>
+        <button class="btn btn-sm btn-outline-secondary" id="sw-tx-next" ${hasNext ? "" : "disabled"}>Próxima</button>
+      </span>
+    </div>
+  </div>`;
+}
+
+function bindAdminTransactions(scope) {
+  scope.querySelector("#sw-tx-filter")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    adminTxState.status = String(form.get("status") || "");
+    adminTxState.type = String(form.get("type") || "");
+    adminTxState.orderId = String(form.get("order_id") || "").trim();
+    adminTxState.page = 0;
+    refreshCurrentView();
+  });
+  scope.querySelector("#sw-tx-clear")?.addEventListener("click", () => {
+    Object.assign(adminTxState, { page: 0, status: "", type: "", orderId: "" });
+    refreshCurrentView();
+  });
+  scope.querySelector("#sw-tx-prev")?.addEventListener("click", () => {
+    if (adminTxState.page > 0) adminTxState.page -= 1;
+    refreshCurrentView();
+  });
+  scope.querySelector("#sw-tx-next")?.addEventListener("click", () => {
+    adminTxState.page += 1;
+    refreshCurrentView();
   });
 }
 
@@ -842,9 +933,9 @@ async function viewAdminDeliveries() {
     id: d.id,
     order_id: d.order_id,
     status: d.status,
-    driver: d.driver?.name,
-    delivery_address: d.delivery_address,
-    fee: d.delivery_fee,
+    driver: d.driver?.name || "Sem motorista",
+    delivery_address: formatAddress(d.delivery_address),
+    fee: money(d.delivery_fee),
   }));
   return dataTable("Entregas", normalized);
 }
@@ -853,11 +944,73 @@ async function viewAdminOrders() {
   const rows = await api.adminOrders();
   return dataTable("Pedidos", rows, {
     columns: ["id", "code", "status", "payment_status", "total", "created_at"],
-    actions: (row) =>
-      row.status !== "cancelled" && row.payment_status === "pending"
-        ? `<button class="btn btn-sm btn-outline-primary" data-action="manage-payment" data-id="${Number(row.id)}" data-value="${escapeHtml(row.payment_method)}">Gerenciar pagamento</button>`
-        : "",
+    actions: (row) => `
+      <button class="btn btn-sm btn-outline-secondary" data-action="order-detail" data-id="${Number(row.id)}">Detalhes</button>
+      ${
+        row.status !== "cancelled" && row.payment_status === "pending"
+          ? `<button class="btn btn-sm btn-outline-primary" data-action="manage-payment" data-id="${Number(row.id)}" data-value="${escapeHtml(row.payment_method)}">Gerenciar pagamento</button>`
+          : ""
+      }`,
   });
+}
+
+async function openOrderDetailModal(id) {
+  document.getElementById("sw-order-modal")?.remove();
+  document.body.insertAdjacentHTML(
+    "beforeend",
+    `<div class="modal fade" id="sw-order-modal" tabindex="-1" aria-hidden="true">
+      <div class="modal-dialog modal-lg modal-dialog-centered"><div class="modal-content">
+        <div class="modal-header"><h2 class="modal-title h5">Detalhe do pedido ${id}</h2>
+        <button class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button></div>
+        <div class="modal-body" id="sw-order-body">Carregando...</div>
+      </div></div></div>`
+  );
+  const el = document.getElementById("sw-order-modal");
+  const modal = new bootstrap.Modal(el);
+  modal.show();
+  el.addEventListener("hidden.bs.modal", () => el.remove());
+  const body = el.querySelector("#sw-order-body");
+  try {
+    const order = await api.adminOrder(id);
+    const items = (order.items || [])
+      .map(
+        (item) => `<tr><td>${escapeHtml(item.item_name)}</td>
+          <td>${escapeHtml(item.quantity)}</td>
+          <td>${money(item.unit_price)}</td>
+          <td>${money(item.total_price)}</td></tr>`
+      )
+      .join("");
+    body.innerHTML = `
+      <div class="row g-3 small">
+        <div class="col-md-6"><strong>Código:</strong> ${escapeHtml(order.code || "—")}<br>
+          <strong>Loja:</strong> ${escapeHtml(order.store_name || "Não informada")}<br>
+          <strong>Cliente:</strong> ${escapeHtml(order.customer?.name || "Não informado")}
+          ${order.customer?.email ? `(${escapeHtml(order.customer.email)})` : ""}<br>
+          <strong>Endereço:</strong> ${escapeHtml(formatAddress(order.address))}</div>
+        <div class="col-md-6"><strong>Status do pedido:</strong> ${badge(order.status)}<br>
+          <strong>Pagamento:</strong> ${badge(order.payment_status)}
+          · ${escapeHtml(paymentMethodLabel(order.payment_method))}<br>
+          <strong>Criado em:</strong> ${escapeHtml(shortDate(order.created_at))}</div>
+      </div>
+      <h3 class="h6 mt-3">Itens</h3>
+      ${
+        items
+          ? `<div class="table-responsive"><table class="table table-sm small mb-0">
+              <thead><tr><th>Item</th><th>Qtd.</th><th>Unitário</th><th>Total</th></tr></thead>
+              <tbody>${items}</tbody></table></div>`
+          : '<p class="small text-muted">Nenhum item registrado neste pedido.</p>'
+      }
+      <dl class="row small mt-3 mb-0">
+        <dt class="col-8">Subtotal</dt><dd class="col-4 text-end">${money(order.subtotal)}</dd>
+        <dt class="col-8">Frete</dt><dd class="col-4 text-end">${money(order.delivery_fee)}</dd>
+        <dt class="col-8">Desconto</dt><dd class="col-4 text-end">${money(order.discount_amount)}</dd>
+        <dt class="col-8">Total</dt><dd class="col-4 text-end fw-bold">${money(order.total)}</dd>
+      </dl>`;
+  } catch (error) {
+    body.innerHTML = alertBox(
+      `Não foi possível carregar o detalhe do pedido: ${error.message}`
+    );
+  }
 }
 
 async function viewAdminMediaAssets() {
@@ -1413,6 +1566,7 @@ const VIEWS = {
 // abaixo, criando TDZ se algum dia load() fosse movido para cima.
 let currentView = "";
 let mediaSearchTerm = "";
+const adminTxState = { page: 0, pageSize: 50, status: "", type: "", orderId: "" };
 
 async function renderCurrentView() {
   const role = session.role;
@@ -1444,6 +1598,7 @@ async function renderCurrentView() {
   bindActionButtons(body);
   bindCustomActions(body);
   bindMediaLibrary(body);
+  bindAdminTransactions(body);
 
   body.querySelector("#sw-provider-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
