@@ -10,7 +10,7 @@
    • safeImg() nas 3 <img> inline — javascript:/data: bloqueados
    • runAction map em module-level (era recriado a cada clique)
    • viewMerchantAppointments + viewProviderAppointments unificadas
-   • dataTable com nota "Mostrando N de M" quando trunca
+   • dataCards com nota "Mostrando N de M" quando trunca
    • aria-live no #sw-body durante a troca de view
    • STATUS_LABEL pt-BR + STATUS_BADGE (badge mostra "Pendente" etc.)
    • delete do #sw-body.innerHTML → textContent, evita resize flicker
@@ -31,6 +31,14 @@ import {
   settleState,
   transactionParams,
   paymentMethodLabel,
+  cleanDisplayText,
+  fieldLabel,
+  transactionTypeLabel,
+  beneficiaryLabel,
+  enumValueLabel,
+  isMoneyField,
+  isDateField,
+  formatDateTime,
 } from "./admin-helpers.js";
 import {
   statusLabel,
@@ -202,17 +210,7 @@ const badge = (status) => {
   return `<span class="badge ${cls}">${escapeHtml(label)}</span>`;
 };
 
-const shortDate = (iso) => {
-  if (!iso) return "—";
-  try {
-    return new Date(iso).toLocaleString("pt-BR", {
-      dateStyle: "short",
-      timeStyle: "short",
-    });
-  } catch {
-    return iso;
-  }
-};
+const shortDate = (iso) => formatDateTime(iso);
 
 // ═══════════════════════════════════════════════════════════
 // Componentes de render
@@ -233,9 +231,7 @@ function kpiCards(data) {
     .map(
       ([key, value]) => `<div class="col-6 col-lg-3">
         <div class="sw-panel p-3 h-100">
-          <div class="text-muted small text-capitalize">${escapeHtml(
-            key.replace(/_/g, " ")
-          )}</div>
+          <div class="text-muted small">${escapeHtml(fieldLabel(key))}</div>
           <div class="sw-kpi">${
             typeof value === "number" && isMoneyKey(key)
               ? money(value)
@@ -250,18 +246,86 @@ function dictBadges(title, dict) {
   const entries = Object.entries(dict || {});
   if (!entries.length) return "";
   return `<div class="sw-panel p-3 mb-3">
-    <h2 class="h6 text-capitalize">${escapeHtml(title.replace(/_/g, " "))}</h2>
+    <h2 class="h6">${escapeHtml(cleanDisplayText(title))}</h2>
     <div class="d-flex flex-wrap gap-2">${entries
       .map(
         ([k, v]) =>
           `<span class="badge text-bg-light border">${escapeHtml(
-            k
+            STATUS_LABEL[k] || fieldLabel(k)
           )}: <strong>${escapeHtml(String(v))}</strong></span>`
       )
       .join("")}</div></div>`;
 }
 
-function dataTable(title, rows, { columns, actions } = {}) {
+/** Card de lista: título, badges, campos rotulados e ações. */
+function listCard({ title, subtitle = "", badges = "", fields = [], actions = "" }) {
+  const rows = fields
+    .filter(([, html]) => html !== "" && html != null)
+    .map(
+      ([label, html]) => `<div class="sw-list-field">
+          <dt>${escapeHtml(label)}</dt><dd>${html}</dd>
+        </div>`
+    )
+    .join("");
+  return `<article class="sw-list-card">
+    <header class="sw-list-card-head">
+      <div class="sw-list-card-title">
+        <strong>${escapeHtml(cleanDisplayText(title) || "Registro")}</strong>
+        ${subtitle ? `<span>${escapeHtml(cleanDisplayText(subtitle))}</span>` : ""}
+      </div>
+      ${badges ? `<div class="sw-list-card-badges">${badges}</div>` : ""}
+    </header>
+    ${rows ? `<dl class="sw-list-fields">${rows}</dl>` : ""}
+    ${actions ? `<footer class="sw-card-actions">${actions}</footer>` : ""}
+  </article>`;
+}
+
+function cardGrid(cardsHtml, emptyMessage = "Nenhum registro encontrado.") {
+  return cardsHtml
+    ? `<div class="sw-list-grid">${cardsHtml}</div>`
+    : `<p class="small text-muted mb-0">${escapeHtml(emptyMessage)}</p>`;
+}
+
+/** Valor de campo já formatado pt-BR (badge, R$, data, rótulo). */
+function fieldValueHtml(key, value) {
+  if (value == null || value === "") return "—";
+  if (key === "status" || key === "payment_status") return badge(value);
+  if (key === "stock_status") {
+    const cls = value === "out_of_stock" ? "text-bg-danger"
+      : value === "low" || value === "critical" ? "text-bg-warning"
+      : "text-bg-success";
+    return `<span class="badge ${cls}">${escapeHtml(enumValueLabel(value))}</span>`;
+  }
+  if (key === "active" || typeof value === "boolean") {
+    return value
+      ? '<span class="badge text-bg-success">Ativo</span>'
+      : '<span class="badge text-bg-secondary">Inativo</span>';
+  }
+  if (isMoneyField(key)) return escapeHtml(money(value));
+  if (isDateField(key)) return escapeHtml(formatDateTime(value));
+  if (key === "payment_method") return escapeHtml(paymentMethodLabel(value));
+  if (key === "type") return escapeHtml(transactionTypeLabel(value));
+  if (key === "beneficiary") return escapeHtml(beneficiaryLabel(value));
+  if (key === "delivery_address" || key === "address") {
+    return escapeHtml(formatAddress(value));
+  }
+  if (key === "pricing_model" || key === "modality") {
+    return escapeHtml(enumValueLabel(value));
+  }
+  if (typeof value === "object") {
+    return escapeHtml(cleanDisplayText(value.name || value.title) || "—");
+  }
+  return escapeHtml(cleanDisplayText(value) || "—");
+}
+
+const TITLE_KEYS = ["code", "name", "title", "product_name", "servico", "cliente"];
+
+/**
+ * Lista em cards responsivos (mobile primeiro), no padrão visual
+ * da Visão geral. Substitui as tabelas apertadas do painel:
+ * rótulos pt-BR, dinheiro em R$, data formatada, NULL nunca exibido.
+ */
+function dataCards(title, rows, { columns, actions, titleKey } = {}) {
   if (!Array.isArray(rows) || !rows.length) return "";
 
   const inferred =
@@ -277,43 +341,40 @@ function dataTable(title, rows, { columns, actions } = {}) {
   const visible = rows.slice(0, LIMIT);
   const truncated = rows.length > LIMIT;
 
-  return `<div class="sw-panel p-3 mb-3">
-    <h2 class="h6 text-capitalize">${escapeHtml(title.replace(/_/g, " "))}</h2>
-    <div class="table-responsive"><table class="table table-sm align-middle small mb-0">
-      <thead><tr>${inferred
-        .map(
-          (c) =>
-            `<th class="text-capitalize">${escapeHtml(
-              c.replace(/_/g, " ")
-            )}</th>`
-        )
-        .join("")}${actions ? '<th class="text-end">Ações</th>' : ""}</tr></thead>
-      <tbody>${visible
-        .map(
-          (row) =>
-            `<tr>${inferred
-              .map((c) => {
-                const value = row[c];
-                let html;
-                if (value == null) html = "—";
-                else if (c === "status") html = badge(value);
-                else if (typeof value === "object")
-                  html = escapeHtml(JSON.stringify(value).slice(0, 60));
-                else html = escapeHtml(String(value));
-                return `<td>${html}</td>`;
-              })
-              .join("")}${
-              actions ? `<td class="text-end">${actions(row)}</td>` : ""
-            }</tr>`
-        )
-        .join("")}</tbody>
-    </table></div>
+  const cards = visible
+    .map((row) => {
+      const titleField =
+        titleKey || TITLE_KEYS.find((k) => inferred.includes(k) && row[k]);
+      const heading = titleField
+        ? cleanDisplayText(row[titleField])
+        : row.id != null
+          ? `${cleanDisplayText(title).replace(/s$/, "")} #${row.id}`
+          : cleanDisplayText(title);
+      const badges = ["status", "payment_status"]
+        .filter((k) => inferred.includes(k) && row[k])
+        .map((k) => badge(row[k]))
+        .join("");
+      const fields = inferred
+        .filter((c) => c !== titleField && c !== "status" && c !== "payment_status")
+        .map((c) => [fieldLabel(c), fieldValueHtml(c, row[c])]);
+      return listCard({
+        title: heading,
+        badges,
+        fields,
+        actions: actions ? actions(row) : "",
+      });
+    })
+    .join("");
+
+  return `<section class="sw-panel p-3 mb-3">
+    <h2 class="h6 mb-3">${escapeHtml(cleanDisplayText(title))}</h2>
+    ${cardGrid(cards)}
     ${
       truncated
         ? `<p class="small text-muted mt-2 mb-0">Mostrando ${LIMIT} de ${rows.length} registros.</p>`
         : ""
     }
-  </div>`;
+  </section>`;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -450,7 +511,7 @@ function bindCustomActions(scope = document) {
 
 async function viewCustomerOrders() {
   const orders = await api.orders();
-  return dataTable("Meus pedidos", orders, {
+  return dataCards("Meus pedidos", orders, {
     columns: ["code", "status", "payment_status", "total", "created_at"],
     actions: (row) => {
       const buttons = [];
@@ -475,7 +536,7 @@ async function viewCustomerAppointments() {
     status: a.status,
     notas: a.notes,
   }));
-  return dataTable("Meus agendamentos", normalized);
+  return dataCards("Meus agendamentos", normalized);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -530,7 +591,7 @@ async function viewMerchantProducts() {
          Você ainda não tem uma loja cadastrada.
        </div>`;
 
-  const table = dataTable("Produtos", products, {
+  const table = dataCards("Produtos", products, {
     columns: ["id", "name", "price", "stock", "minimum_stock", "active"],
     actions: (row) => {
       if (!row.active) return "";
@@ -553,7 +614,7 @@ async function viewMerchantProducts() {
 
 async function viewMerchantInventory() {
   const data = await api.merchantInventory();
-  return `${kpiCards(data.summary || {})}${dataTable(
+  return `${kpiCards(data.summary || {})}${dataCards(
     "Itens",
     data.items || [],
     {
@@ -582,36 +643,24 @@ async function viewMerchantAlerts() {
 
   const renderGroup = (title, rows, variant) => {
     if (!rows.length) return "";
-    return `<div class="sw-panel p-3 mb-3">
-      <h2 class="h6 text-capitalize">
+    return `<section class="sw-panel p-3 mb-3">
+      <h2 class="h6 mb-3">
         ${title} <span class="badge text-bg-${variant}">${rows.length}</span>
       </h2>
-      <div class="table-responsive">
-        <table class="table table-sm small mb-0">
-          <thead><tr>
-            <th>Produto</th><th>Estoque</th><th>Mínimo</th>
-            <th class="text-end">Ação</th>
-          </tr></thead>
-          <tbody>${rows
-            .map(
-              (p) => `
-            <tr>
-              <td>${escapeHtml(p.name)}</td>
-              <td>${p.stock}</td>
-              <td>${p.minimum_stock}</td>
-              <td class="text-end">
-                <button class="btn btn-sm btn-outline-primary"
-                        data-action="product-adjust"
-                        data-id="${p.id}"
-                        data-name="${escapeHtml(p.name)}"
-                        data-stock="${p.stock}">Repor</button>
-              </td>
-            </tr>`
-            )
-            .join("")}</tbody>
-        </table>
-      </div>
-    </div>`;
+      ${cardGrid(rows.map((p) => listCard({
+        title: p.name,
+        badges: `<span class="badge text-bg-${variant}">${escapeHtml(title)}</span>`,
+        fields: [
+          ["Estoque", escapeHtml(p.stock ?? "—")],
+          ["Estoque mínimo", escapeHtml(p.minimum_stock ?? "—")],
+        ],
+        actions: `<button class="btn btn-sm btn-outline-primary"
+                data-action="product-adjust"
+                data-id="${p.id}"
+                data-name="${escapeHtml(p.name)}"
+                data-stock="${p.stock}">Repor</button>`,
+      })).join(""))}
+    </section>`;
   };
 
   return (
@@ -622,7 +671,7 @@ async function viewMerchantAlerts() {
 
 async function viewMerchantMovements() {
   const rows = await api.merchantStockMovements({ limit: 100 });
-  return dataTable("Movimentações", rows, {
+  return dataCards("Movimentações", rows, {
     columns: [
       "product_name",
       "type",
@@ -653,7 +702,7 @@ function appointmentsView({ rows, actionPrefix }) {
              data-action="${actionPrefix}${s}"
              data-id="${rowId}">${label}</button>`;
 
-  return dataTable("Agendamentos", normalized, {
+  return dataCards("Agendamentos", normalized, {
     actions: (row) => {
       if (row.status === "pending")
         return (
@@ -690,7 +739,7 @@ async function viewProviderOverview() {
 
 async function viewProviderServices() {
   const rows = await api.providerServices();
-  return dataTable("Serviços", rows, {
+  return dataCards("Serviços", rows, {
     columns: [
       "id",
       "title",
@@ -799,7 +848,7 @@ async function viewDriverOverview() {
       total: e.total,
       completed_in_period: e.completed_in_period,
     })}
-    ${dataTable(
+    ${dataCards(
       "Entregas ativas",
       active.map((d) => ({
         id: d.id,
@@ -809,6 +858,7 @@ async function viewDriverOverview() {
         fee: d.delivery_fee,
       })),
       {
+        columns: ["id", "order_id", "status", "delivery_address", "fee"],
         actions: (row) => {
           if (row.status === "assigned")
             return `<button class="btn btn-sm btn-outline-primary" data-action="delivery-accept" data-id="${row.id}">Aceitar</button>`;
@@ -820,7 +870,7 @@ async function viewDriverOverview() {
         },
       }
     )}
-    ${dataTable(
+    ${dataCards(
       "Disponíveis",
       available.map((d) => ({
         id: d.id,
@@ -829,6 +879,7 @@ async function viewDriverOverview() {
         fee: d.delivery_fee,
       })),
       {
+        columns: ["id", "order_id", "status", "fee"],
         actions: (row) =>
           `<button class="btn btn-sm btn-outline-primary" data-action="delivery-accept" data-id="${row.id}">Aceitar</button>`,
       }
@@ -841,7 +892,7 @@ async function viewDriverHistory() {
     total_earnings: data.total_earnings,
     count: data.count,
   })}
-  ${dataTable("Histórico", data.items || [], {
+  ${dataCards("Histórico", data.items || [], {
     columns: ["order_id", "delivery_address", "delivery_fee", "delivered_at"],
   })}`;
 }
@@ -891,20 +942,17 @@ async function viewAdminOverview() {
       ${distribution("Entregas por status", data.deliveries_by_status, STATUS_LABEL)}
     </div>
     <section class="sw-panel p-3 mb-3">
-      <h3 class="h6 mb-2">Últimos pedidos</h3>
-      <div class="table-responsive"><table class="table table-hover align-middle small mb-0">
-        <thead><tr><th>Código</th><th>Status</th><th>Pagamento</th><th>Método</th><th class="text-end">Total</th><th>Criado em</th><th class="text-end">Ações</th></tr></thead>
-        <tbody>
-        ${recent.map((order) => `<tr>
-          <td><strong>${escapeHtml(order.code || `#${Number(order.id)}`)}</strong></td>
-          <td>${badge(order.status)}</td>
-          <td>${badge(order.payment_status)}</td>
-          <td>${escapeHtml(paymentMethodLabel(order.payment_method))}</td>
-          <td class="text-end">${money(order.total)}</td>
-          <td>${escapeHtml(shortDate(order.created_at))}</td>
-          <td class="text-end"><button class="btn btn-sm btn-outline-secondary" data-action="order-detail" data-id="${Number(order.id)}">Detalhes</button></td>
-        </tr>`).join("") || '<tr><td colspan="7" class="text-center text-muted py-4">Nenhum pedido ainda.</td></tr>'}
-        </tbody></table></div>
+      <h3 class="h6 mb-3">Últimos pedidos</h3>
+      ${cardGrid(recent.map((order) => listCard({
+        title: order.code || `Pedido #${Number(order.id)}`,
+        badges: `${badge(order.status)}${badge(order.payment_status)}`,
+        fields: [
+          ["Método de pagamento", escapeHtml(paymentMethodLabel(order.payment_method))],
+          ["Total", escapeHtml(money(order.total))],
+          ["Criado em", escapeHtml(shortDate(order.created_at))],
+        ],
+        actions: `<button class="btn btn-sm btn-outline-secondary" data-action="order-detail" data-id="${Number(order.id)}">Detalhes</button>`,
+      })).join(""), "Nenhum pedido ainda.")}
     </section>`;
 }
 
@@ -1040,24 +1088,17 @@ async function viewAdminTransactions() {
         <button class="btn btn-sm btn-primary" type="submit">Filtrar</button>
         <button class="btn btn-sm btn-outline-secondary" type="button" id="sw-tx-clear">Limpar</button></div>
     </form>
-    ${
-      rows.length
-        ? `<div class="table-responsive"><table class="table table-sm align-middle small mb-0">
-      <thead><tr><th>Pedido</th><th>Tipo</th><th>Beneficiário</th><th>Valor</th><th>Status</th><th>Criada em</th><th class="text-end">Ação</th></tr></thead>
-      <tbody>${rows
-        .map(
-          (row) => `<tr>
-            <td>${escapeHtml(row.order_id ?? "—")}</td>
-            <td>${escapeHtml(row.type ?? "—")}</td>
-            <td>${escapeHtml(row.beneficiary ?? "—")}</td>
-            <td>${money(row.amount)}</td>
-            <td>${badge(row.status)}</td>
-            <td>${escapeHtml(shortDate(row.created_at))}</td>
-            <td class="text-end">${action(row)}</td></tr>`
-        )
-        .join("")}</tbody></table></div>`
-        : '<p class="small text-muted mb-0">Nenhuma transação encontrada com esses filtros.</p>'
-    }
+    ${cardGrid(rows.map((row) => listCard({
+        title: `Pedido #${row.order_id ?? "—"}`,
+        subtitle: transactionTypeLabel(row.type),
+        badges: badge(row.status),
+        fields: [
+          ["Beneficiário", escapeHtml(beneficiaryLabel(row.beneficiary))],
+          ["Valor", escapeHtml(money(row.amount))],
+          ["Criada em", escapeHtml(shortDate(row.created_at))],
+        ],
+        actions: action(row),
+      })).join(""), "Nenhuma transação encontrada com esses filtros.")}
     <div class="d-flex justify-content-between align-items-center mt-3">
       <span class="small text-muted">Página ${adminTxState.page + 1} · ${rows.length} transação(ões) nesta página</span>
       <span class="d-flex gap-2">
@@ -1194,12 +1235,17 @@ async function viewAdminUsers() {
         <div class="col-12 col-md-2 d-flex align-items-end"><button id="sw-user-clear" class="btn btn-outline-secondary w-100">Limpar filtros</button></div>
       </div>
       <div class="d-flex justify-content-between mt-3"><span class="small text-muted">${filtered.length} de ${rows.length} usuários</span><span class="small text-muted">Até 200 registros por consulta</span></div>
-      <div class="table-responsive mt-2"><table class="table table-hover align-middle small mb-0"><thead><tr><th>Usuário</th><th>Contato</th><th>Perfil</th><th>Situação</th><th class="text-end">Ações</th></tr></thead><tbody>
-        ${filtered.map(user=>`<tr><td><strong>${escapeHtml(user.name||"—")}</strong><div class="text-muted">#${Number(user.id)}</div></td><td>${escapeHtml(user.email||"—")}<div class="text-muted">${escapeHtml(user.phone||"Telefone não informado")}</div></td><td><span class="badge text-bg-light border">${escapeHtml(roleLabel[user.role]||user.role||"—")}</span></td><td>${user.active?'<span class="badge text-bg-success">Ativo</span>':'<span class="badge text-bg-secondary">Inativo</span>'}</td><td class="text-end text-nowrap">
-          <button class="btn btn-sm btn-outline-primary" data-action="admin-user-edit" data-id="${Number(user.id)}" data-name="${escapeHtml(user.name||"")}" data-phone="${escapeHtml(user.phone||"")}" data-role="${escapeHtml(user.role||"customer")}" data-active="${Boolean(user.active)}">Editar</button>
-          ${user.id!==session.user?.id?`<button class="btn btn-sm ${user.active?"btn-outline-danger":"btn-outline-success"}" data-action="admin-user-active" data-id="${Number(user.id)}" data-active="${Boolean(user.active)}">${user.active?"Desativar":"Ativar"}</button>`:'<span class="small text-muted ms-1">Sua conta</span>'}
-        </td></tr>`).join("") || '<tr><td colspan="5" class="text-center text-muted py-4">Nenhum usuário encontrado para os filtros selecionados.</td></tr>'}
-      </tbody></table></div>
+      <div class="mt-3">${cardGrid(filtered.map(user => listCard({
+        title: user.name || "Usuário",
+        subtitle: `#${Number(user.id)}`,
+        badges: `<span class="badge text-bg-light border">${escapeHtml(roleLabel[user.role] || "Outro perfil")}</span>${user.active ? '<span class="badge text-bg-success">Ativo</span>' : '<span class="badge text-bg-secondary">Inativo</span>'}`,
+        fields: [
+          ["E-mail", escapeHtml(cleanDisplayText(user.email) || "—")],
+          ["Telefone", escapeHtml(cleanDisplayText(user.phone) || "Telefone não informado")],
+        ],
+        actions: `<button class="btn btn-sm btn-outline-primary" data-action="admin-user-edit" data-id="${Number(user.id)}" data-name="${escapeHtml(user.name||"")}" data-phone="${escapeHtml(user.phone||"")}" data-role="${escapeHtml(user.role||"customer")}" data-active="${Boolean(user.active)}">Editar</button>
+          ${user.id!==session.user?.id?`<button class="btn btn-sm ${user.active?"btn-outline-danger":"btn-outline-success"}" data-action="admin-user-active" data-id="${Number(user.id)}" data-active="${Boolean(user.active)}">${user.active?"Desativar":"Ativar"}</button>`:'<span class="small text-muted align-self-center">Sua conta</span>'}`,
+      })).join(""), "Nenhum usuário encontrado para os filtros selecionados.")}</div>
     </section>`;
 }
 
@@ -1256,26 +1302,26 @@ async function viewAdminStores() {
         <div class="col-12 col-md-2 d-flex align-items-end"><button id="sw-store-clear" class="btn btn-outline-secondary w-100">Limpar</button></div>
       </div>
       <p class="small text-muted mt-3 mb-2">${filtered.length} de ${rows.length} lojas</p>
-      <div class="table-responsive"><table class="table table-hover align-middle small mb-0">
-        <thead><tr><th>Loja</th><th>Dono</th><th>Local</th><th>Operação</th><th>Situação</th><th class="text-end">Ações</th></tr></thead>
-        <tbody>
-        ${filtered.map((store) => {
+      ${cardGrid(filtered.map((store) => {
           const active = store.active === true;
           const accepting = store.accepts_orders === true;
           const cityState = [store.city, store.state].filter(Boolean).join("/");
-          return `<tr>
-            <td><strong>${escapeHtml(store.name || "—")}</strong><div class="text-muted">${escapeHtml(store.category || "Sem categoria")} · #${Number(store.id)}</div></td>
-            <td>${escapeHtml(store.owner?.name || "—")}<div class="text-muted">${escapeHtml(store.owner?.email || "E-mail não informado")}</div></td>
-            <td>${escapeHtml(cityState || "Não informado")}<div class="text-muted">${escapeHtml(store.address || "")}</div></td>
-            <td>Frete ${money(store.delivery_fee)}<div class="text-muted">Comissão ${commission(store)}</div></td>
-            <td>${active ? '<span class="badge text-bg-success">Ativa</span>' : '<span class="badge text-bg-danger">Inativa</span>'}
-              <div class="mt-1">${accepting ? '<span class="badge text-bg-success">Pedidos abertos</span>' : '<span class="badge text-bg-secondary">Pedidos pausados</span>'}</div></td>
-            <td class="text-end text-nowrap">
-              <button class="btn btn-sm btn-outline-primary" data-action="admin-store-orders" data-id="${Number(store.id)}" data-accepts="${accepting}" ${!active ? 'disabled title="Ative a loja antes de abrir pedidos"' : ""}>${accepting ? "Pausar pedidos" : "Abrir pedidos"}</button>
-              <button class="btn btn-sm ${active ? "btn-outline-danger" : "btn-outline-success"}" data-action="admin-store-active" data-id="${Number(store.id)}" data-active="${active}">${active ? "Desativar" : "Ativar"}</button>
-            </td></tr>`;
-        }).join("") || '<tr><td colspan="6" class="text-center text-muted py-4">Nenhuma loja encontrada para os filtros selecionados.</td></tr>'}
-        </tbody></table></div>
+          return listCard({
+            title: store.name || "Loja",
+            subtitle: `${cleanDisplayText(store.category) || "Sem categoria"} · #${Number(store.id)}`,
+            badges: `${active ? '<span class="badge text-bg-success">Ativa</span>' : '<span class="badge text-bg-danger">Inativa</span>'}${accepting ? '<span class="badge text-bg-success">Pedidos abertos</span>' : '<span class="badge text-bg-secondary">Pedidos pausados</span>'}`,
+            fields: [
+              ["Dono", escapeHtml(cleanDisplayText(store.owner?.name) || "—")],
+              ["E-mail do dono", escapeHtml(cleanDisplayText(store.owner?.email) || "E-mail não informado")],
+              ["Local", escapeHtml(cityState || "Não informado")],
+              ["Endereço", escapeHtml(cleanDisplayText(store.address) || "—")],
+              ["Frete", escapeHtml(money(store.delivery_fee))],
+              ["Comissão", escapeHtml(commission(store))],
+            ],
+            actions: `<button class="btn btn-sm btn-outline-primary" data-action="admin-store-orders" data-id="${Number(store.id)}" data-accepts="${accepting}" ${!active ? 'disabled title="Ative a loja antes de abrir pedidos"' : ""}>${accepting ? "Pausar pedidos" : "Abrir pedidos"}</button>
+              <button class="btn btn-sm ${active ? "btn-outline-danger" : "btn-outline-success"}" data-action="admin-store-active" data-id="${Number(store.id)}" data-active="${active}">${active ? "Desativar" : "Ativar"}</button>`,
+          });
+        }).join(""), "Nenhuma loja encontrada para os filtros selecionados.")}
     </section>`;
 }
 
@@ -1310,13 +1356,19 @@ async function viewAdminDrivers() {
         <option value="" ${!adminDriverState.status?"selected":""}>Todos</option><option value="approved" ${adminDriverState.status==="approved"?"selected":""}>Aprovados</option><option value="pending" ${adminDriverState.status==="pending"?"selected":""}>Aguardando aprovação</option><option value="available" ${adminDriverState.status==="available"?"selected":""}>Disponíveis</option><option value="unavailable" ${adminDriverState.status==="unavailable"?"selected":""}>Indisponíveis</option><option value="inactive" ${adminDriverState.status==="inactive"?"selected":""}>Inativos</option>
       </select></div><div class="col-12 col-md-2 d-flex align-items-end"><button id="sw-driver-clear" class="btn btn-outline-secondary w-100">Limpar</button></div></div>
       <p class="small text-muted mt-3 mb-2">${filtered.length} de ${rows.length} motoristas</p>
-      <div class="table-responsive"><table class="table table-hover align-middle small mb-0"><thead><tr><th>Motorista</th><th>Veículo</th><th>Cadastro</th><th>Disponibilidade</th><th>Conta</th><th class="text-end">Ações</th></tr></thead><tbody>
-      ${filtered.map(driver=>{const profile=driver.driver_profile||driver;const approved=profile.approved===true;const available=profile.available===true;const active=driver.active!==false;return `<tr><td><strong>${escapeHtml(driver.name||"—")}</strong><div class="text-muted">${escapeHtml(driver.email||"—")}</div><div class="text-muted">#${Number(driver.id)}</div></td><td>${escapeHtml(label[profile.vehicle_type]||profile.vehicle_type||"Não informado")}<div class="text-muted">${escapeHtml(profile.vehicle_plate||"Placa não informada")}</div></td><td>${approved?'<span class="badge text-bg-success">Aprovado</span>':'<span class="badge text-bg-warning">Pendente</span>'}</td><td>${available?'<span class="badge text-bg-success">Disponível</span>':'<span class="badge text-bg-secondary">Indisponível</span>'}</td><td>${active?'<span class="badge text-bg-success">Ativa</span>':'<span class="badge text-bg-danger">Inativa</span>'}</td><td class="text-end text-nowrap">
-        <button class="btn btn-sm ${approved?"btn-outline-warning":"btn-outline-success"}" data-action="admin-driver-approve" data-id="${Number(driver.id)}" data-approved="${approved}">${approved?"Revogar aprovação":"Aprovar"}</button>
+      ${cardGrid(filtered.map(driver=>{const profile=driver.driver_profile||driver;const approved=profile.approved===true;const available=profile.available===true;const active=driver.active!==false;return listCard({
+        title: driver.name || "Motorista",
+        subtitle: `#${Number(driver.id)}`,
+        badges: `${approved?'<span class="badge text-bg-success">Aprovado</span>':'<span class="badge text-bg-warning">Pendente</span>'}${available?'<span class="badge text-bg-success">Disponível</span>':'<span class="badge text-bg-secondary">Indisponível</span>'}${active?'<span class="badge text-bg-success">Conta ativa</span>':'<span class="badge text-bg-danger">Conta inativa</span>'}`,
+        fields: [
+          ["E-mail", escapeHtml(cleanDisplayText(driver.email) || "—")],
+          ["Veículo", escapeHtml(label[profile.vehicle_type] || "Não informado")],
+          ["Placa", escapeHtml(cleanDisplayText(profile.vehicle_plate) || "Placa não informada")],
+        ],
+        actions: `<button class="btn btn-sm ${approved?"btn-outline-warning":"btn-outline-success"}" data-action="admin-driver-approve" data-id="${Number(driver.id)}" data-approved="${approved}">${approved?"Revogar aprovação":"Aprovar"}</button>
         <button class="btn btn-sm btn-outline-primary" data-action="admin-driver-available" data-id="${Number(driver.id)}" data-available="${available}" ${!approved||!active?"disabled title=\"Aprove e ative o cadastro antes de disponibilizar\"":""}>${available?"Tornar indisponível":"Disponibilizar"}</button>
-        <button class="btn btn-sm ${active?"btn-outline-danger":"btn-outline-success"}" data-action="admin-driver-active" data-id="${Number(driver.id)}" data-active="${active}">${active?"Desativar":"Ativar"}</button>
-      </td></tr>`}).join("") || '<tr><td colspan="6" class="text-center text-muted py-4">Nenhum motorista encontrado.</td></tr>'}
-      </tbody></table></div>
+        <button class="btn btn-sm ${active?"btn-outline-danger":"btn-outline-success"}" data-action="admin-driver-active" data-id="${Number(driver.id)}" data-active="${active}">${active?"Desativar":"Ativar"}</button>`,
+      })}).join(""), "Nenhum motorista encontrado.")}
     </section>`;
 }
 
@@ -1327,15 +1379,17 @@ async function viewAdminDeliveries() {
     order_id: d.order_id,
     status: d.status,
     driver: d.driver?.name || "Sem motorista",
-    delivery_address: formatAddress(d.delivery_address),
-    fee: money(d.delivery_fee),
+    delivery_address: d.delivery_address,
+    fee: d.delivery_fee,
   }));
-  return dataTable("Entregas", normalized);
+  return dataCards("Entregas", normalized, {
+    columns: ["id", "order_id", "status", "driver", "delivery_address", "fee"],
+  });
 }
 
 async function viewAdminOrders() {
   const rows = await api.adminOrders();
-  return dataTable("Pedidos", rows, {
+  return dataCards("Pedidos", rows, {
     columns: ["id", "code", "status", "payment_status", "total", "created_at"],
     actions: (row) => `
       <button class="btn btn-sm btn-outline-secondary" data-action="order-detail" data-id="${Number(row.id)}">Detalhes</button>
@@ -1371,12 +1425,14 @@ async function openOrderDetailModal(id) {
   try {
     const order = await api.adminOrder(id);
     const items = (order.items || [])
-      .map(
-        (item) => `<tr><td>${escapeHtml(item.item_name)}</td>
-          <td>${escapeHtml(item.quantity)}</td>
-          <td>${money(item.unit_price)}</td>
-          <td>${money(item.total_price)}</td></tr>`
-      )
+      .map((item) => listCard({
+        title: item.item_name || "Item",
+        fields: [
+          ["Quantidade", escapeHtml(item.quantity ?? "—")],
+          ["Preço unitário", escapeHtml(money(item.unit_price))],
+          ["Total", escapeHtml(money(item.total_price))],
+        ],
+      }))
       .join("");
     body.innerHTML = `
       <div class="row g-3 small">
@@ -1393,9 +1449,7 @@ async function openOrderDetailModal(id) {
       <h3 class="h6 mt-3">Itens</h3>
       ${
         items
-          ? `<div class="table-responsive"><table class="table table-sm small mb-0">
-              <thead><tr><th>Item</th><th>Qtd.</th><th>Unitário</th><th>Total</th></tr></thead>
-              <tbody>${items}</tbody></table></div>`
+          ? cardGrid(items)
           : '<p class="small text-muted">Nenhum item registrado neste pedido.</p>'
       }
       <dl class="row small mt-3 mb-0">
@@ -1416,14 +1470,14 @@ async function viewAdminMediaAssets() {
   const items = result.items || [];
 
   const CATEGORIES = [
-    "geral",
-    "servicos",
-    "eletronicos",
-    "moda",
-    "alimentacao",
-    "esportes",
-    "lojas",
-    "banners",
+    ["geral", "Geral"],
+    ["servicos", "Serviços"],
+    ["eletronicos", "Eletrônicos"],
+    ["moda", "Moda"],
+    ["alimentacao", "Alimentação"],
+    ["esportes", "Esportes"],
+    ["lojas", "Lojas"],
+    ["banners", "Banners"],
   ];
 
   return `
@@ -1433,7 +1487,7 @@ async function viewAdminMediaAssets() {
       <form id="sw-media-form" class="row g-2">
         <div class="col-12 col-md-6"><label class="form-label small">Nome da imagem</label><input name="name" class="form-control" maxlength="160" required placeholder="Ex.: Manutenção de computadores"></div>
         <div class="col-6 col-md-3"><label class="form-label small">Categoria</label><select name="category" class="form-select">${CATEGORIES.map(
-          (c) => `<option value="${c}">${c.replace(/_/g, " ")}</option>`
+          ([value, label]) => `<option value="${value}">${label}</option>`
         ).join("")}</select></div>
         <div class="col-6 col-md-3"><label class="form-label small">Origem/licença</label><input name="license" class="form-control" placeholder="Ex.: Unsplash License"></div>
         <div class="col-12"><label class="form-label small">URL HTTPS da imagem</label><input name="image_url" type="url" pattern="https://.+" class="form-control" required placeholder="https://..."></div>

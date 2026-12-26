@@ -73,7 +73,8 @@ test('painel wires etapa 1: can_settle, filters, address, order detail', async (
   assert.ok(painel.includes('disabled title='));
   assert.ok(painel.includes('transactionParams(adminTxState)'));
   assert.ok(painel.includes('sw-tx-next') && painel.includes('sw-tx-prev'));
-  assert.ok(painel.includes('formatAddress(d.delivery_address)'));
+  assert.ok(painel.includes('formatAddress(value)'));
+  assert.ok(painel.includes('"delivery_address", "fee"'));
   assert.ok(painel.includes('data-action="order-detail"'));
   assert.ok(painel.includes('api.adminOrder(id)'));
   assert.ok(api.includes('adminOrder:'));

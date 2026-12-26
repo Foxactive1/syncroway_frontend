@@ -572,5 +572,98 @@ body {
   .sw-finance-card { min-height: 118px; padding: .85rem; border-radius: 14px; }
   .sw-finance-card.sw-overview-card { min-height: 0; }
   .sw-finance-card strong { font-size: 1.1rem; }
-  #sw-body .table { min-width: 760px; }
 }
+
+/* ═══════════════════════════════════════════════════════════════
+   Painel — listas em cards (padrão da Visão geral)
+   Mobile primeiro: 1 coluna, sem rolagem horizontal; ações com
+   alvo de toque confortável. Desktop: grade 2–3 colunas.
+   ═══════════════════════════════════════════════════════════════ */
+.sw-list-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
+}
+@media (min-width: 768px) {
+  .sw-list-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 1200px) {
+  .sw-list-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.sw-list-card {
+  display: flex;
+  flex-direction: column;
+  gap: .65rem;
+  min-width: 0;
+  padding: .9rem;
+  background: linear-gradient(145deg, #fff, #fbfaff);
+  border: 1px solid var(--sw-line-soft, #ebe8f5);
+  border-radius: 16px;
+  box-shadow: var(--sw-shadow-xs, 0 1px 3px rgba(30,22,65,.06));
+}
+.sw-list-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: .5rem;
+}
+.sw-list-card-title {
+  display: flex;
+  flex-direction: column;
+  gap: .1rem;
+  min-width: 0;
+}
+.sw-list-card-title strong {
+  color: #251b43;
+  font-size: .98rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.sw-list-card-title span {
+  color: #77738a;
+  font-size: .78rem;
+  overflow-wrap: anywhere;
+}
+.sw-list-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+}
+.sw-list-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .55rem .8rem;
+  margin: 0;
+}
+.sw-list-field { min-width: 0; }
+.sw-list-field dt {
+  color: #77738a;
+  font-size: .7rem;
+  font-weight: 750;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.sw-list-field dd {
+  margin: .1rem 0 0;
+  color: #251b43;
+  font-size: .88rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.sw-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-top: auto;
+  padding-top: .35rem;
+  border-top: 1px solid #eeedf4;
+}
+.sw-card-actions .btn {
+  flex: 1 1 auto;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.sw-card-actions .small { flex-basis: 100%; }
