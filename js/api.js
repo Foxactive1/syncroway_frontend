@@ -110,8 +110,8 @@ export class ApiError extends Error {
     this.name = "ApiError";
     this.status = status;
     this.code = code;
-    // Corpo estruturado do erro (ex.: refundable_amount, minimum_amount),
-    // sem expor detalhe interno do gateway na mensagem.
+    // Corpo estruturado do erro (ex.: refundable_amount), sem expor
+    // detalhe interno do gateway na mensagem exibida.
     this.data = data;
   }
 }
@@ -132,11 +132,19 @@ async function parse(response) {
   }
 
   if (!response.ok) {
-    const message =
+    const raw =
       data?.error ||
       data?.message ||
       data?.detail ||
-      `Falha na requisição (${response.status})`;
+      "";
+    // Nunca exibir detalhe técnico cru (JSON do gateway, HTTP, ambiente)
+    // ao cliente; o backend já manda mensagem amigável, isto é a rede
+    // de segurança para respostas antigas ou inesperadas.
+    const message =
+      typeof raw === "string" && raw && !/[{}[\]]/.test(raw) &&
+      !/sandbox|invalid_value/i.test(raw)
+        ? raw
+        : "Não foi possível concluir a solicitação. Tente novamente ou pague com Pix.";
     throw new ApiError(message, response.status, data?.code || null, data);
   }
 
@@ -382,11 +390,13 @@ export const api = {
 
   // Rotas individuais permanecem disponíveis para compatibilidade
   // com cobranças legadas já emitidas; novos pedidos usam o checkout acima.
-  createPayment: (id, cpf_cnpj) =>
+  createPayment: (id, cpf_cnpj, order_ids) =>
     request(`/payments/orders/${id}`, {
       method: "POST",
       auth: true,
-      body: { cpf_cnpj },
+      // order_ids: lote completo do carrinho, para o backend validar o
+      // valor mínimo por pedido antes de gerar qualquer cobrança.
+      body: { cpf_cnpj, order_ids },
       timeout: PAYMENT_CREATE_TIMEOUT_MS,
     }),
 
@@ -531,8 +541,7 @@ export const api = {
     request(`/driver/deliveries/${id}/accept`, { method: "POST", auth: true }),
 
   // extra: { cash_received: true } na conclusão de entrega offline
-  // não paga (lote 1: sem isso o backend responde 409
-  // cash_confirmation_required).
+  // não paga (lote 1: sem isso, 409 cash_confirmation_required).
   driverUpdateDelivery: (id, status, extra = {}) =>
     request(`/driver/deliveries/${id}`, {
       method: "PATCH",
@@ -621,6 +630,9 @@ export const api = {
   adminUsers: (params = {}) =>
     request(`/admin/users${withQuery(params)}`, { auth: true }),
 
+  adminUpdateUser: (id, payload) =>
+    request(`/admin/users/${id}`, { method: "PATCH", auth: true, body: payload }),
+
   adminCreateDriver: (payload) =>
     request("/admin/drivers", { method: "POST", auth: true, body: payload }),
 
@@ -635,6 +647,8 @@ export const api = {
 
   adminOrders: (params = {}) =>
     request(`/admin/orders${withQuery(params)}`, { auth: true }),
+
+  adminOrder: (id) => request(`/admin/orders/${id}`, { auth: true }),
 
   adminDeliveries: (params = {}) =>
     request(`/admin/deliveries${withQuery(params)}`, { auth: true }),

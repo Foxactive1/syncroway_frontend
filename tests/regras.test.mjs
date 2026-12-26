@@ -181,3 +181,25 @@ test('contratos: telas chamam as rotas dos lotes', async () => {
   assert.ok(pagamento.includes('Gerar nova cobrança Pix'));
   assert.ok(!pagamento.includes('O checkout está com status:'));
 });
+
+test('regressão PR #23: admin completo e contratos antigos preservados', async () => {
+  const api = await readFile('js/api.js', 'utf8');
+  const painel = await readFile('js/painel.js', 'utf8');
+  const pagamento = await readFile('js/pagamento.js', 'utf8');
+  // Gestão admin que a base antiga da PR #23 havia apagado.
+  for (const fn of ['bindAdminFinance','bindAdminUsers','bindAdminStores','bindAdminDrivers','bindAdminTransactions','openOrderDetailModal','openAdminUserModal','openAdminDriverModal'])
+    assert.ok(painel.includes(`function ${fn}`), fn);
+  assert.ok(api.includes('adminOrder:') && api.includes('adminUpdateUser:'));
+  // Erro do gateway continua sanitizado; lote validado antes de cobrar.
+  assert.ok(api.includes('sandbox|invalid_value'));
+  assert.ok(api.includes('body: { cpf_cnpj, order_ids }'));
+  assert.ok(pagamento.includes('CARD_MINIMUM = 20'));
+  assert.ok(pagamento.includes('api.createPayment(order.id, cpf, orderIds)'));
+});
+
+test('sitemap só lista rotas que existem', async () => {
+  const sitemap = await readFile('sitemap.xml', 'utf8');
+  for (const dead of ['/categorias','/lojas','/servicos','/produto</loc>'])
+    assert.ok(!sitemap.includes(dead), dead);
+  assert.ok(sitemap.includes('https://syncroway.com.br/</loc>'));
+});
