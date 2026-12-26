@@ -27,11 +27,18 @@ import {
   toast,
 } from "./ui.js";
 import {
-  formatAddress,
-  settleState,
-  transactionParams,
-  paymentMethodLabel,
-} from "./admin-helpers.js";
+  statusLabel,
+  statusBadgeClass,
+  needsCashConfirmation,
+  cashConfirmationMessage,
+  canRefund,
+  refundableAmount,
+  refundAmountError,
+  refundReasonRequired,
+  parseMoneyInput,
+  canCustomerCancel,
+  canResumePayment,
+} from "./regras.js";
 
 renderHeader("panel");
 renderFooter();
@@ -86,51 +93,6 @@ const NAV = {
   ],
 };
 
-const STATUS_LABEL = {
-  pending: "Pendente",
-  confirmed: "Confirmado",
-  scheduled: "Agendado",
-  preparing: "Em preparo",
-  ready: "Pronto",
-  picked_up: "Coletado",
-  out_for_delivery: "Em rota",
-  delivered: "Entregue",
-  completed: "Concluído",
-  cancelled: "Cancelado",
-  paid: "Pago",
-  held: "Retido",
-  in_progress: "Em andamento",
-  under_review: "Em análise",
-  failed: "Falhou",
-  refunded: "Reembolsado",
-  awaiting_driver: "Aguardando motorista",
-  assigned: "Atribuído",
-  accepted: "Aceito",
-  settled: "Liquidado",
-};
-
-const STATUS_BADGE = {
-  pending: "text-bg-warning",
-  confirmed: "text-bg-info",
-  scheduled: "text-bg-info",
-  preparing: "text-bg-info",
-  ready: "text-bg-info",
-  picked_up: "text-bg-primary",
-  out_for_delivery: "text-bg-primary",
-  delivered: "text-bg-success",
-  completed: "text-bg-success",
-  cancelled: "text-bg-danger",
-  paid: "text-bg-success",
-  held: "text-bg-warning",
-  in_progress: "text-bg-info",
-  under_review: "text-bg-warning",
-  failed: "text-bg-danger",
-  refunded: "text-bg-secondary",
-  awaiting_driver: "text-bg-warning",
-  assigned: "text-bg-info",
-  accepted: "text-bg-info",
-  settled: "text-bg-success",
-};
 
 const MOVEMENT_TYPES = [
   { value: "purchase", label: "Compra (entrada)" },
@@ -170,9 +132,9 @@ function safeImg(url) {
 
 const badge = (status) => {
   if (!status) return "—";
-  const cls = STATUS_BADGE[status] || "text-bg-light";
-  const label = STATUS_LABEL[status] || status;
-  return `<span class="badge ${cls}">${escapeHtml(label)}</span>`;
+  return `<span class="badge ${statusBadgeClass(status)}">${escapeHtml(
+    statusLabel(status)
+  )}</span>`;
 };
 
 const shortDate = (iso) => {
@@ -228,7 +190,7 @@ function dictBadges(title, dict) {
       .map(
         ([k, v]) =>
           `<span class="badge text-bg-light border">${escapeHtml(
-            k
+            statusLabel(k) === "Em processamento" ? k.replace(/_/g, " ") : statusLabel(k)
           )}: <strong>${escapeHtml(String(v))}</strong></span>`
       )
       .join("")}</div></div>`;
@@ -269,7 +231,7 @@ function dataTable(title, rows, { columns, actions } = {}) {
                 const value = row[c];
                 let html;
                 if (value == null) html = "—";
-                else if (c === "status") html = badge(value);
+                else if (c === "status" || c === "payment_status") html = badge(value);
                 else if (typeof value === "object")
                   html = escapeHtml(JSON.stringify(value).slice(0, 60));
                 else html = escapeHtml(String(value));
@@ -310,15 +272,58 @@ const ACTION_MAP = {
 
   "delivery-accept": ({ id }) => api.driverAcceptDelivery(id),
   "delivery-pickup": ({ id }) => api.driverUpdateDelivery(id, "picked_up"),
-  "delivery-complete": ({ id }) => api.driverUpdateDelivery(id, "delivered"),
+
+  // Entrega offline não paga só conclui com confirmação explícita
+  // de recebimento (cash_received=true). Sem confirmar, não conclui
+  // e nada é enviado. O 409 cash_confirmation_required cobre a
+  // corrida em que o pedido mudou entre a leitura e o clique.
+  "delivery-complete": async ({ id, orderId }) => {
+    let order = null;
+    try {
+      order = orderId ? await api.order(orderId) : null;
+    } catch {
+      order = null; // segue e deixa o backend exigir a confirmação
+    }
+    if (needsCashConfirmation(order)) {
+      if (!window.confirm(cashConfirmationMessage(order, money))) {
+        return false;
+      }
+      return api.driverUpdateDelivery(id, "delivered", {
+        cash_received: true,
+      });
+    }
+    try {
+      return await api.driverUpdateDelivery(id, "delivered");
+    } catch (error) {
+      if (error?.code !== "cash_confirmation_required") throw error;
+      if (
+        !window.confirm(
+          "Você recebeu o pagamento na entrega deste pedido? " +
+            "Só confirme se o pagamento já estiver com você."
+        )
+      ) {
+        return false;
+      }
+      return api.driverUpdateDelivery(id, "delivered", {
+        cash_received: true,
+      });
+    }
+  },
+
+  // Cliente cancela pedido não pago/não enviado (regra em regras.js;
+  // o backend recusa pago sem estorno e enviado/entregue).
+  "order-cancel": async ({ id }) => {
+    if (
+      !window.confirm(
+        "Cancelar este pedido? O estoque e o cupom, se houver, serão devolvidos."
+      )
+    ) {
+      return false;
+    }
+    return api.cancelOrder(id);
+  },
 
   "transaction-settle": ({ id }) => api.adminSettleTransaction(id),
-  "admin-user-active": ({ id, active }) => api.adminUpdateUser(id, { active: !active }),
-  "admin-driver-approve": ({ id, approved }) => api.adminUpdateDriver(id, { approved: !approved, ...(approved ? { available: false } : {}) }),
-  "admin-driver-available": ({ id, available }) => api.adminUpdateDriver(id, { available: !available }),
-  "admin-driver-active": ({ id, active }) => api.adminUpdateDriver(id, { active: !active, ...(active ? { available: false } : {}) }),
-  "admin-store-active": ({ id, active }) => api.adminUpdateStore(id, { active: !active }),
-  "admin-store-orders": ({ id, accepts }) => api.adminUpdateStore(id, { accepts_orders: !accepts }),
   "product-archive": ({ id }) => api.merchantArchiveProduct(id),
   "media-archive": ({ id }) => api.adminArchiveMediaAsset(id),
   "media-default": ({ id }) => api.adminUpdateMediaAsset(id, { is_default: true }),
@@ -348,28 +353,35 @@ function bindActionButtons(scope = document) {
         stock: Number(button.dataset.stock || 0),
         url: button.dataset.url || "",
         available: button.dataset.available === "true",
-        active: button.dataset.active === "true",
-        approved: button.dataset.approved === "true",
-        accepts: button.dataset.accepts === "true",
+        orderId: Number(button.dataset.orderId || 0),
+        code: button.dataset.code || "",
+        total: button.dataset.total || "",
+        refunded: button.dataset.refunded || "",
+        method: button.dataset.method || "",
       };
 
       if (action === "product-adjust") {
         openAdjustmentModal(payload.id, payload.name, payload.stock);
         return;
       }
-      if (action === "order-detail") {
-        openOrderDetailModal(payload.id);
-        return;
-      }
       if (action === "manage-payment") {
         openPaymentModal(payload.id, payload.value);
         return;
       }
-      if (action === "admin-user-edit") return;
+      if (action === "order-refund") {
+        openRefundModal(payload);
+        return;
+      }
 
       button.disabled = true;
       try {
-        await ACTION_MAP[action]?.(payload);
+        const result = await ACTION_MAP[action]?.(payload);
+        if (result === false) {
+          // Usuário não confirmou (ex.: recebimento em dinheiro):
+          // nada foi enviado, sem toast de sucesso.
+          button.disabled = false;
+          return;
+        }
         toast("Ação concluída", "success");
         await refreshCurrentView();
       } catch (error) {
@@ -394,10 +406,29 @@ async function viewCustomerOrders() {
   const orders = await api.orders();
   return dataTable("Meus pedidos", orders, {
     columns: ["code", "status", "payment_status", "total", "created_at"],
-    actions: (row) =>
-      row.status !== "cancelled" && row.payment_status === "pending"
-        ? `<a class="btn btn-sm btn-outline-primary" href="./pagamento.html?ids=${Number(row.id)}">Pagamento / cancelar</a>`
-        : "",
+    actions: (row) => {
+      const buttons = [];
+      if (canResumePayment(row)) {
+        const resume = ["failed", "refused", "expired", "overdue"].includes(
+          row.payment_status
+        );
+        buttons.push(
+          `<a class="btn btn-sm btn-outline-primary" href="./pagamento.html?method=${encodeURIComponent(
+            row.payment_method
+          )}&ids=${Number(row.id)}">${
+            resume ? "Retomar pagamento" : "Pagar"
+          }</a>`
+        );
+      }
+      if (canCustomerCancel(row)) {
+        buttons.push(
+          `<button class="btn btn-sm btn-outline-danger" data-action="order-cancel" data-id="${Number(
+            row.id
+          )}">Cancelar pedido</button>`
+        );
+      }
+      return buttons.join(" ");
+    },
   });
 }
 
@@ -750,7 +781,7 @@ async function viewDriverOverview() {
           if (row.status === "accepted")
             return `<button class="btn btn-sm btn-outline-primary" data-action="delivery-pickup" data-id="${row.id}">Marcar coletado</button>`;
           if (row.status === "picked_up")
-            return `<button class="btn btn-sm btn-outline-success" data-action="delivery-complete" data-id="${row.id}">Entregar</button>`;
+            return `<button class="btn btn-sm btn-outline-success" data-action="delivery-complete" data-id="${row.id}" data-order-id="${row.order_id}">Entregar</button>`;
           return "";
         },
       }
@@ -787,472 +818,79 @@ async function viewDriverHistory() {
 
 async function viewAdminOverview() {
   const data = await api.adminDashboard();
-  const kpis = data.kpis || {};
-  const roleLabel = { customer: "Clientes", merchant: "Lojistas", provider: "Prestadores", driver: "Motoristas", admin: "Administradores" };
-  const cards = [
-    ["Usuários", Number(kpis.users || 0), "bi-people", "purple"],
-    ["Lojas", Number(kpis.stores || 0), "bi-shop", "blue"],
-    ["Pedidos", Number(kpis.orders || 0), "bi-bag-check", "green"],
-    ["Motoristas disponíveis", `${Number(kpis.available_drivers || 0)} de ${Number(kpis.drivers || 0)}`, "bi-bicycle", "amber"],
-    ["Volume bruto pago (GMV)", money(kpis.gross_revenue || 0), "bi-cart-check", "purple"],
-    ["Receita da plataforma", money(kpis.platform_revenue || 0), "bi-graph-up-arrow", "green"],
-  ];
-  const distribution = (title, dict, labels) => {
-    const entries = Object.entries(dict || {});
-    if (!entries.length) return "";
-    return `<div class="col-12 col-md-4"><div class="sw-panel p-3 h-100">
-      <h3 class="h6 mb-2">${escapeHtml(title)}</h3>
-      <div class="d-flex flex-wrap gap-1">${entries.map(([key, value]) =>
-        `<span class="badge text-bg-light border">${escapeHtml(labels[key] || key)}: <strong>${Number(value || 0)}</strong></span>`).join("")}</div>
-    </div></div>`;
-  };
-  const recent = data.recent_orders || [];
-  return `
-    <section class="sw-admin-intro sw-panel p-3 p-md-4 mb-3">
-      <span class="sw-admin-eyebrow">OPERAÇÃO · SYNCROWAY</span>
-      <h2 class="h4 mb-1 mt-1">Visão geral</h2>
-      <p class="text-muted small mb-0">Usuários, lojas, pedidos e receita da plataforma em um só lugar.</p>
-      <div class="row g-2 mt-2">
-        ${cards.map(([label, value, icon, tone]) => `
-          <div class="col-6 col-lg-4"><div class="sw-finance-card sw-overview-card sw-finance-${tone} h-100">
-            <span class="small"><i class="bi ${icon} me-1"></i>${escapeHtml(label)}</span>
-            <strong>${escapeHtml(String(value))}</strong>
-          </div></div>`).join("")}
-      </div>
-    </section>
-    <div class="row g-2 mb-3">
-      ${distribution("Usuários por perfil", data.users_by_role, roleLabel)}
-      ${distribution("Pedidos por status", data.orders_by_status, STATUS_LABEL)}
-      ${distribution("Entregas por status", data.deliveries_by_status, STATUS_LABEL)}
-    </div>
-    <section class="sw-panel p-3 mb-3">
-      <h3 class="h6 mb-2">Últimos pedidos</h3>
-      <div class="table-responsive"><table class="table table-hover align-middle small mb-0">
-        <thead><tr><th>Código</th><th>Status</th><th>Pagamento</th><th>Método</th><th class="text-end">Total</th><th>Criado em</th><th class="text-end">Ações</th></tr></thead>
-        <tbody>
-        ${recent.map((order) => `<tr>
-          <td><strong>${escapeHtml(order.code || `#${Number(order.id)}`)}</strong></td>
-          <td>${badge(order.status)}</td>
-          <td>${badge(order.payment_status)}</td>
-          <td>${escapeHtml(paymentMethodLabel(order.payment_method))}</td>
-          <td class="text-end">${money(order.total)}</td>
-          <td>${escapeHtml(shortDate(order.created_at))}</td>
-          <td class="text-end"><button class="btn btn-sm btn-outline-secondary" data-action="order-detail" data-id="${Number(order.id)}">Detalhes</button></td>
-        </tr>`).join("") || '<tr><td colspan="7" class="text-center text-muted py-4">Nenhum pedido ainda.</td></tr>'}
-        </tbody></table></div>
-    </section>`;
+  return `${kpiCards(data.kpis || {})}
+    ${dictBadges("Usuários por role", data.users_by_role)}
+    ${dictBadges("Pedidos por status", data.orders_by_status)}
+    ${dictBadges("Entregas por status", data.deliveries_by_status)}
+    ${dataTable("Últimos pedidos", data.recent_orders || [], {
+      columns: ["code", "status", "payment_status", "total", "created_at"],
+    })}`;
 }
 
 async function viewAdminFinance() {
-  const params = adminFinanceState.dateFrom || adminFinanceState.dateTo
-    ? { date_from: adminFinanceState.dateFrom, date_to: adminFinanceState.dateTo }
-    : { period: adminFinanceState.period };
-  const data = await api.adminFinance(params);
-  const period = data.period || {};
-  const cards = [
-    ["Volume bruto pago (GMV)", data.gmv, "bi-cart-check", "purple"],
-    ["Receita da plataforma", data.platform_revenue, "bi-graph-up-arrow", "green"],
-    ["Taxas de entrega", data.delivery_fees, "bi-bicycle", "blue"],
-    ["Recebíveis de pedidos pendentes", data.pending_receivables, "bi-hourglass-split", "amber"],
-    ["Transações liquidadas", data.transactions?.settled_amount, "bi-check-circle", "green"],
-    ["Transações pendentes", data.transactions?.open_amount, "bi-clock-history", "amber"],
-  ];
-  return `
-    <section class="sw-admin-intro sw-panel p-3 p-md-4 mb-3">
-      <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
-        <div><span class="sw-admin-eyebrow">CONTROLADORIA · SYNCROWAY</span>
-          <h2 class="h4 mb-1 mt-1">Visão financeira</h2>
-          <p class="text-muted small mb-0">Acompanhe volume transacionado, receita própria e obrigações de repasse.</p></div>
-        <span class="badge text-bg-light border">Período: ${escapeHtml(period.date_from || "Todo o histórico")} até ${escapeHtml(period.date_to || "hoje")}</span>
-      </div>
-      <form id="sw-finance-filter" class="row g-2 align-items-end mt-2">
-        <div class="col-12 col-sm-4 col-lg-3"><label class="form-label small" for="sw-finance-period">Período rápido</label>
-          <select id="sw-finance-period" name="period" class="form-select">
-            <option value="7d" ${adminFinanceState.period==="7d"?"selected":""}>Últimos 7 dias</option>
-            <option value="30d" ${adminFinanceState.period==="30d"?"selected":""}>Últimos 30 dias</option>
-            <option value="90d" ${adminFinanceState.period==="90d"?"selected":""}>Últimos 90 dias</option>
-            <option value="all" ${adminFinanceState.period==="all"?"selected":""}>Todo o histórico</option>
-          </select></div>
-        <div class="col-6 col-sm-3 col-lg-2"><label class="form-label small" for="sw-finance-from">De</label><input id="sw-finance-from" name="date_from" type="date" class="form-control" value="${escapeHtml(adminFinanceState.dateFrom)}"></div>
-        <div class="col-6 col-sm-3 col-lg-2"><label class="form-label small" for="sw-finance-to">Até</label><input id="sw-finance-to" name="date_to" type="date" class="form-control" value="${escapeHtml(adminFinanceState.dateTo)}"></div>
-        <div class="col-12 col-sm-2"><button class="btn btn-primary w-100" type="submit"><i class="bi bi-funnel me-1"></i>Aplicar</button></div>
-      </form>
-    </section>
-    <div class="row g-3 mb-3">
-      ${cards.map(([label,value,icon,tone])=>`
-        <div class="col-6 col-xl-4"><article class="sw-finance-card sw-finance-${tone} h-100">
-          <div class="d-flex justify-content-between align-items-start gap-2"><span class="small">${label}</span><i class="bi ${icon}" aria-hidden="true"></i></div>
-          <strong>${money(Number(value || 0))}</strong>
-        </article></div>`).join("")}
-    </div>
-    <div class="row g-3 mb-3">
-      <div class="col-md-6"><section class="sw-panel p-3 h-100"><h3 class="h6 mb-3">Pedidos no período</h3>
-        <div class="d-flex justify-content-between py-2 border-bottom"><span class="text-muted small">Total de pedidos</span><strong>${Number(data.orders?.total || 0)}</strong></div>
-        <div class="d-flex justify-content-between py-2 border-bottom"><span class="text-muted small">Pagos</span><strong class="text-success">${Number(data.orders?.paid || 0)}</strong></div>
-        <div class="d-flex justify-content-between py-2"><span class="text-muted small">Pendentes</span><strong class="text-warning">${Number(data.orders?.pending || 0)}</strong></div>
-      </section></div>
-      <div class="col-md-6"><section class="sw-panel p-3 h-100"><h3 class="h6 mb-3">Conciliação de transações</h3>
-        <div class="d-flex justify-content-between py-2 border-bottom"><span class="text-muted small">Quantidade de transações</span><strong>${Number(data.transactions?.count || 0)}</strong></div>
-        <div class="d-flex justify-content-between py-2 border-bottom"><span class="text-muted small">Valor liquidado</span><strong class="text-success">${money(data.transactions?.settled_amount || 0)}</strong></div>
-        <div class="d-flex justify-content-between py-2"><span class="text-muted small">Valor pendente</span><strong class="text-warning">${money(data.transactions?.open_amount || 0)}</strong></div>
-      </section></div>
-    </div>
-    <section class="sw-panel p-3 mb-3">
-      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
-        <div><h3 class="h6 mb-1">Detalhamento e conciliação</h3><p class="small text-muted mb-0">Consulte os lançamentos individuais, beneficiários e motivos de bloqueio antes de liquidar.</p></div>
-        <button class="btn btn-sm btn-outline-primary" type="button" data-view="transactions"><i class="bi bi-receipt me-1"></i>Abrir transações</button>
-      </div>
-      <div class="alert alert-info small mt-3 mb-0"><strong>Critério contábil:</strong> GMV representa o volume dos pedidos pagos; receita da plataforma representa as comissões registradas. Taxas de entrega e valores de repasse não são receita própria. A liquidação continua sujeita às regras do backend e ao status efetivo da entrega/pagamento.</div>
-    </section>`;
+  const data = await api.adminFinance({ period: "30d" });
+  return `${kpiCards({
+    gmv: data.gmv,
+    platform_revenue: data.platform_revenue,
+    delivery_fees: data.delivery_fees,
+    pending_receivables: data.pending_receivables,
+  })}
+  ${dictBadges("Pedidos", data.orders)}
+  ${dictBadges("Transações", data.transactions)}`;
 }
-
-function bindAdminFinance(scope) {
-  scope.querySelector("#sw-finance-filter")?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    adminFinanceState.period = String(form.get("period") || "30d");
-    adminFinanceState.dateFrom = String(form.get("date_from") || "");
-    adminFinanceState.dateTo = String(form.get("date_to") || "");
-    if (adminFinanceState.dateFrom || adminFinanceState.dateTo) adminFinanceState.period = "";
-    refreshCurrentView();
-  });
-  scope.querySelector('[data-view="transactions"]')?.addEventListener("click", () => {
-    currentView = "transactions";
-    document.querySelectorAll("#sw-tabs [data-view]").forEach((tab) => {
-      const active = tab.dataset.view === "transactions";
-      tab.classList.toggle("active", active);
-      tab.setAttribute("aria-selected", String(active));
-    });
-    renderCurrentView();
-  });
-}
-
-const TX_STATUS_OPTIONS = [
-  ["", "Todos os status"],
-  ["pending", "Pendente"],
-  ["settled", "Liquidado"],
-  ["refunded", "Reembolsado"],
-  ["failed", "Falhou"],
-];
-const TX_TYPE_OPTIONS = [
-  ["", "Todos os tipos"],
-  ["commission", "Comissão"],
-  ["store_receivable", "Repasse à loja"],
-  ["provider_receivable", "Repasse ao prestador"],
-  ["delivery_fee", "Taxa de entrega"],
-  ["refund", "Reembolso"],
-];
 
 async function viewAdminTransactions() {
-  const fetched = await api.adminTransactions(transactionParams(adminTxState));
-  const hasNext = fetched.length > adminTxState.pageSize;
-  const rows = fetched.slice(0, adminTxState.pageSize);
-  const options = (list, current) =>
-    list
-      .map(
-        ([value, label]) =>
-          `<option value="${value}"${value === current ? " selected" : ""}>${label}</option>`
-      )
-      .join("");
-  const action = (row) => {
-    const state = settleState(row);
-    if (state.enabled) {
-      return `<button class="btn btn-sm btn-outline-success" data-action="transaction-settle" data-id="${row.id}">Liquidar</button>`;
-    }
-    return `<button class="btn btn-sm btn-outline-secondary" disabled title="${escapeHtml(state.reason)}">Liquidar</button>
-      <div class="small text-muted mt-1">${escapeHtml(state.reason)}</div>`;
-  };
-  return `<div class="sw-panel p-3 mb-3">
-    <h2 class="h6">Transações</h2>
-    <form id="sw-tx-filter" class="row g-2 mb-3">
-      <div class="col-6 col-md-3"><label class="form-label small">Status</label>
-        <select name="status" class="form-select form-select-sm">${options(TX_STATUS_OPTIONS, adminTxState.status)}</select></div>
-      <div class="col-6 col-md-3"><label class="form-label small">Tipo</label>
-        <select name="type" class="form-select form-select-sm">${options(TX_TYPE_OPTIONS, adminTxState.type)}</select></div>
-      <div class="col-6 col-md-3"><label class="form-label small">Pedido (número)</label>
-        <input name="order_id" type="number" min="1" class="form-control form-control-sm" value="${escapeHtml(adminTxState.orderId)}" placeholder="Ex.: 30"></div>
-      <div class="col-6 col-md-3 d-flex align-items-end gap-2">
-        <button class="btn btn-sm btn-primary" type="submit">Filtrar</button>
-        <button class="btn btn-sm btn-outline-secondary" type="button" id="sw-tx-clear">Limpar</button></div>
-    </form>
-    ${
-      rows.length
-        ? `<div class="table-responsive"><table class="table table-sm align-middle small mb-0">
-      <thead><tr><th>Pedido</th><th>Tipo</th><th>Beneficiário</th><th>Valor</th><th>Status</th><th>Criada em</th><th class="text-end">Ação</th></tr></thead>
-      <tbody>${rows
-        .map(
-          (row) => `<tr>
-            <td>${escapeHtml(row.order_id ?? "—")}</td>
-            <td>${escapeHtml(row.type ?? "—")}</td>
-            <td>${escapeHtml(row.beneficiary ?? "—")}</td>
-            <td>${money(row.amount)}</td>
-            <td>${badge(row.status)}</td>
-            <td>${escapeHtml(shortDate(row.created_at))}</td>
-            <td class="text-end">${action(row)}</td></tr>`
-        )
-        .join("")}</tbody></table></div>`
-        : '<p class="small text-muted mb-0">Nenhuma transação encontrada com esses filtros.</p>'
-    }
-    <div class="d-flex justify-content-between align-items-center mt-3">
-      <span class="small text-muted">Página ${adminTxState.page + 1} · ${rows.length} transação(ões) nesta página</span>
-      <span class="d-flex gap-2">
-        <button class="btn btn-sm btn-outline-secondary" id="sw-tx-prev" ${adminTxState.page === 0 ? "disabled" : ""}>Anterior</button>
-        <button class="btn btn-sm btn-outline-secondary" id="sw-tx-next" ${hasNext ? "" : "disabled"}>Próxima</button>
-      </span>
-    </div>
-  </div>`;
-}
-
-function bindAdminUsers(scope) {
-  scope.querySelector("#sw-user-search")?.addEventListener("change", (event) => { adminUserState.query = event.target.value; refreshCurrentView(); });
-  scope.querySelector("#sw-user-role")?.addEventListener("change", (event) => { adminUserState.role = event.target.value; refreshCurrentView(); });
-  scope.querySelector("#sw-user-active")?.addEventListener("change", (event) => { adminUserState.active = event.target.value; refreshCurrentView(); });
-  scope.querySelector("#sw-user-clear")?.addEventListener("click", () => { Object.assign(adminUserState,{query:"",role:"",active:""}); refreshCurrentView(); });
-  scope.querySelector("#sw-user-create")?.addEventListener("click", () => openAdminUserModal());
-  scope.querySelectorAll('[data-action="admin-user-edit"]').forEach(button=>button.addEventListener("click",()=>openAdminUserModal({
-    id:Number(button.dataset.id),name:button.dataset.name||"",phone:button.dataset.phone||"",role:button.dataset.role||"customer",active:button.dataset.active==="true"
-  })));
-}
-
-function openAdminUserModal(user = null) {
-  document.getElementById("sw-admin-user-modal")?.remove();
-  const editing = Boolean(user);
-  const roleOptions = [["customer","Cliente"],["merchant","Lojista"],["provider","Prestador"],["admin","Administrador"]];
-  document.body.insertAdjacentHTML("beforeend",`
-    <div class="modal fade" id="sw-admin-user-modal" tabindex="-1" aria-hidden="true"><div class="modal-dialog modal-dialog-centered"><div class="modal-content">
-      <form id="sw-admin-user-form"><div class="modal-header"><h2 class="modal-title h5">${editing?"Editar usuário":"Novo usuário"}</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button></div>
-      <div class="modal-body"><div class="mb-3"><label class="form-label">Nome</label><input name="name" class="form-control" maxlength="120" required value="${escapeHtml(user?.name||"")}"></div>
-      ${editing?"":'<div class="mb-3"><label class="form-label">E-mail</label><input name="email" type="email" class="form-control" required></div>'}
-      <div class="mb-3"><label class="form-label">Telefone</label><input name="phone" class="form-control" maxlength="30" value="${escapeHtml(user?.phone||"")}"></div>
-      <div class="mb-3"><label class="form-label">Perfil</label>${editing && user?.role==="driver" ? '<input type="hidden" name="role" value="driver"><input class="form-control" value="Motorista — gerencie aprovação no módulo Motoristas" disabled>' : `<select name="role" class="form-select" ${editing?"":"required"}>${roleOptions.map(([value,label])=>`<option value="${value}" ${user?.role===value?"selected":""}>${label}</option>`).join("")}</select>`}</div>
-      ${editing?'<div class="form-check"><input class="form-check-input" type="checkbox" name="active" id="sw-user-modal-active"><label class="form-check-label" for="sw-user-modal-active">Conta ativa</label></div>':'<div class="mb-2"><label class="form-label">Senha inicial</label><input name="password" type="password" minlength="8" class="form-control" required autocomplete="new-password"></div>'}
-      <p class="small text-muted mt-3 mb-0">Motoristas devem ser cadastrados no módulo Motoristas para registrar CNH, documento e veículo.</p><div class="small text-danger mt-2" id="sw-admin-user-error" role="alert"></div></div>
-      <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button><button class="btn btn-primary" type="submit">Salvar usuário</button></div></form>
-    </div></div></div>`);
-  const element=document.getElementById("sw-admin-user-modal");
-  if(editing) element.querySelector('[name="active"]').checked=user.active;
-  const modal=new bootstrap.Modal(element);modal.show();element.addEventListener("hidden.bs.modal",()=>element.remove());
-  element.querySelector("form").addEventListener("submit",async event=>{
-    event.preventDefault();const form=new FormData(event.currentTarget);const button=event.currentTarget.querySelector('[type="submit"]');button.disabled=true;
-    try{
-      if(editing) await api.adminUpdateUser(user.id,{name:String(form.get("name")||"").trim(),phone:String(form.get("phone")||"").trim()||null,role:String(form.get("role")),active:form.get("active")==="on"});
-      else await api.adminCreateUser({name:String(form.get("name")||"").trim(),email:String(form.get("email")||"").trim(),phone:String(form.get("phone")||"").trim()||null,role:String(form.get("role")),password:String(form.get("password")||"")});
-      modal.hide();toast(editing?"Usuário atualizado":"Usuário cadastrado","success");await refreshCurrentView();
-    }catch(error){element.querySelector("#sw-admin-user-error").textContent=error.message;button.disabled=false;}
-  });
-}
-
-function bindAdminDrivers(scope) {
-  scope.querySelector("#sw-driver-search")?.addEventListener("change",event=>{adminDriverState.query=event.target.value;refreshCurrentView();});
-  scope.querySelector("#sw-driver-status")?.addEventListener("change",event=>{adminDriverState.status=event.target.value;refreshCurrentView();});
-  scope.querySelector("#sw-driver-clear")?.addEventListener("click",()=>{Object.assign(adminDriverState,{query:"",status:""});refreshCurrentView();});
-  scope.querySelector("#sw-driver-create")?.addEventListener("click",()=>openAdminDriverModal());
-}
-
-function openAdminDriverModal() {
-  document.getElementById("sw-admin-driver-modal")?.remove();
-  document.body.insertAdjacentHTML("beforeend",`
-    <div class="modal fade" id="sw-admin-driver-modal" tabindex="-1" aria-hidden="true"><div class="modal-dialog modal-lg modal-dialog-centered"><div class="modal-content">
-      <form id="sw-admin-driver-form"><div class="modal-header"><h2 class="modal-title h5">Cadastrar motorista</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button></div>
-      <div class="modal-body"><div class="row g-3">
-        <div class="col-md-6"><label class="form-label">Nome completo</label><input name="name" class="form-control" maxlength="120" required></div>
-        <div class="col-md-6"><label class="form-label">E-mail</label><input name="email" type="email" class="form-control" required></div>
-        <div class="col-md-6"><label class="form-label">Telefone</label><input name="phone" class="form-control" maxlength="30"></div>
-        <div class="col-md-6"><label class="form-label">Senha inicial</label><input name="password" type="password" minlength="8" class="form-control" required autocomplete="new-password"></div>
-        <div class="col-md-6"><label class="form-label">CPF / documento</label><input name="document" class="form-control" required></div>
-        <div class="col-md-6"><label class="form-label">CNH</label><input name="license_number" class="form-control" required></div>
-        <div class="col-md-6"><label class="form-label">Tipo de veículo</label><select name="vehicle_type" class="form-select" required><option value="">Selecione</option><option value="motorcycle">Moto</option><option value="car">Carro</option><option value="bike">Bicicleta</option><option value="van">Van</option></select></div>
-        <div class="col-md-6"><label class="form-label">Placa</label><input name="vehicle_plate" class="form-control text-uppercase" maxlength="10" required></div>
-        <div class="col-12"><div class="form-check"><input class="form-check-input" type="checkbox" name="approved" id="sw-driver-approved"><label class="form-check-label" for="sw-driver-approved">Aprovar cadastro após criação</label></div></div>
-      </div><div class="small text-danger mt-3" id="sw-admin-driver-error" role="alert"></div><p class="small text-muted mt-2 mb-0">Dados documentais são enviados diretamente à API autenticada e não são exibidos na listagem.</p></div>
-      <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button><button class="btn btn-primary" type="submit">Cadastrar motorista</button></div></form>
-    </div></div></div>`);
-  const element=document.getElementById("sw-admin-driver-modal");const modal=new bootstrap.Modal(element);modal.show();element.addEventListener("hidden.bs.modal",()=>element.remove());
-  element.querySelector("form").addEventListener("submit",async event=>{
-    event.preventDefault();const form=new FormData(event.currentTarget);const button=event.currentTarget.querySelector('[type="submit"]');button.disabled=true;
-    try{
-      await api.adminCreateDriver({name:String(form.get("name")||"").trim(),email:String(form.get("email")||"").trim(),phone:String(form.get("phone")||"").trim()||null,password:String(form.get("password")||""),document:String(form.get("document")||"").trim(),license_number:String(form.get("license_number")||"").trim(),vehicle_type:String(form.get("vehicle_type")||""),vehicle_plate:String(form.get("vehicle_plate")||"").trim().toUpperCase(),approved:form.get("approved")==="on",available:false});
-      modal.hide();toast("Motorista cadastrado","success");await refreshCurrentView();
-    }catch(error){element.querySelector("#sw-admin-driver-error").textContent=error.message;button.disabled=false;}
-  });
-}
-
-function bindAdminTransactions(scope) {
-  scope.querySelector("#sw-tx-filter")?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const form = new FormData(e.currentTarget);
-    adminTxState.status = String(form.get("status") || "");
-    adminTxState.type = String(form.get("type") || "");
-    adminTxState.orderId = String(form.get("order_id") || "").trim();
-    adminTxState.page = 0;
-    refreshCurrentView();
-  });
-  scope.querySelector("#sw-tx-clear")?.addEventListener("click", () => {
-    Object.assign(adminTxState, { page: 0, status: "", type: "", orderId: "" });
-    refreshCurrentView();
-  });
-  scope.querySelector("#sw-tx-prev")?.addEventListener("click", () => {
-    if (adminTxState.page > 0) adminTxState.page -= 1;
-    refreshCurrentView();
-  });
-  scope.querySelector("#sw-tx-next")?.addEventListener("click", () => {
-    adminTxState.page += 1;
-    refreshCurrentView();
+  const rows = await api.adminTransactions({ limit: 200 });
+  return dataTable("Transações", rows, {
+    columns: [
+      "id",
+      "order_id",
+      "type",
+      "amount",
+      "beneficiary",
+      "status",
+      "created_at",
+    ],
+    actions: (row) =>
+      row.status === "pending"
+        ? `<button class="btn btn-sm btn-outline-success" data-action="transaction-settle" data-id="${row.id}">Liquidar</button>`
+        : "",
   });
 }
 
 async function viewAdminUsers() {
-  const rows = await api.adminUsers({ limit: 200 });
-  const roles = [["","Todos os perfis"],["customer","Clientes"],["merchant","Lojistas"],["provider","Prestadores"],["driver","Motoristas"],["admin","Administradores"]];
-  const filtered = rows.filter((user) => {
-    const q = adminUserState.query.toLocaleLowerCase("pt-BR");
-    return (!q || [user.name,user.email,user.phone,String(user.id)].some(v=>String(v||"").toLocaleLowerCase("pt-BR").includes(q)))
-      && (!adminUserState.role || user.role === adminUserState.role)
-      && (adminUserState.active === "" || String(Boolean(user.active)) === adminUserState.active);
+  const rows = await api.adminUsers();
+  return dataTable("Usuários", rows, {
+    columns: ["id", "name", "email", "role", "active"],
   });
-  const options = roles.map(([value,label])=>`<option value="${value}" ${adminUserState.role===value?"selected":""}>${label}</option>`).join("");
-  const counts = rows.reduce((acc,user)=>{acc[user.role]=(acc[user.role]||0)+1;return acc;},{});
-  const roleLabel = {customer:"Cliente",merchant:"Lojista",provider:"Prestador",driver:"Motorista",admin:"Administrador"};
-  return `
-    <section class="sw-admin-intro sw-panel p-3 p-md-4 mb-3">
-      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2"><div><span class="sw-admin-eyebrow">ACESSOS E CADASTROS</span><h2 class="h4 mb-1 mt-1">Gestão de usuários</h2><p class="text-muted small mb-0">Pesquise contas, confira permissões e gerencie a situação cadastral.</p></div>
-        <button class="btn btn-primary" id="sw-user-create"><i class="bi bi-person-plus me-1"></i>Novo usuário</button></div>
-      <div class="row g-2 mt-2">
-        ${Object.entries(counts).map(([role,count])=>`<div class="col-6 col-md-4 col-xl"><div class="sw-admin-mini-stat"><span>${escapeHtml(roleLabel[role]||role)}</span><strong>${count}</strong></div></div>`).join("")}
-      </div>
-    </section>
-    <section class="sw-panel p-3 mb-3">
-      <div class="row g-2">
-        <div class="col-12 col-md-5"><label class="form-label small" for="sw-user-search">Pesquisar</label><input id="sw-user-search" class="form-control" value="${escapeHtml(adminUserState.query)}" placeholder="Nome, e-mail, telefone ou ID"></div>
-        <div class="col-6 col-md-3"><label class="form-label small" for="sw-user-role">Perfil</label><select id="sw-user-role" class="form-select">${options}</select></div>
-        <div class="col-6 col-md-2"><label class="form-label small" for="sw-user-active">Situação</label><select id="sw-user-active" class="form-select"><option value="" ${adminUserState.active===""?"selected":""}>Todas</option><option value="true" ${adminUserState.active==="true"?"selected":""}>Ativos</option><option value="false" ${adminUserState.active==="false"?"selected":""}>Inativos</option></select></div>
-        <div class="col-12 col-md-2 d-flex align-items-end"><button id="sw-user-clear" class="btn btn-outline-secondary w-100">Limpar filtros</button></div>
-      </div>
-      <div class="d-flex justify-content-between mt-3"><span class="small text-muted">${filtered.length} de ${rows.length} usuários</span><span class="small text-muted">Até 200 registros por consulta</span></div>
-      <div class="table-responsive mt-2"><table class="table table-hover align-middle small mb-0"><thead><tr><th>Usuário</th><th>Contato</th><th>Perfil</th><th>Situação</th><th class="text-end">Ações</th></tr></thead><tbody>
-        ${filtered.map(user=>`<tr><td><strong>${escapeHtml(user.name||"—")}</strong><div class="text-muted">#${Number(user.id)}</div></td><td>${escapeHtml(user.email||"—")}<div class="text-muted">${escapeHtml(user.phone||"Telefone não informado")}</div></td><td><span class="badge text-bg-light border">${escapeHtml(roleLabel[user.role]||user.role||"—")}</span></td><td>${user.active?'<span class="badge text-bg-success">Ativo</span>':'<span class="badge text-bg-secondary">Inativo</span>'}</td><td class="text-end text-nowrap">
-          <button class="btn btn-sm btn-outline-primary" data-action="admin-user-edit" data-id="${Number(user.id)}" data-name="${escapeHtml(user.name||"")}" data-phone="${escapeHtml(user.phone||"")}" data-role="${escapeHtml(user.role||"customer")}" data-active="${Boolean(user.active)}">Editar</button>
-          ${user.id!==session.user?.id?`<button class="btn btn-sm ${user.active?"btn-outline-danger":"btn-outline-success"}" data-action="admin-user-active" data-id="${Number(user.id)}" data-active="${Boolean(user.active)}">${user.active?"Desativar":"Ativar"}</button>`:'<span class="small text-muted ms-1">Sua conta</span>'}
-        </td></tr>`).join("") || '<tr><td colspan="5" class="text-center text-muted py-4">Nenhum usuário encontrado para os filtros selecionados.</td></tr>'}
-      </tbody></table></div>
-    </section>`;
-}
-
-function bindAdminStores(scope) {
-  scope.querySelector("#sw-store-search")?.addEventListener("change", (event) => { adminStoreState.query = event.target.value; refreshCurrentView(); });
-  scope.querySelector("#sw-store-status")?.addEventListener("change", (event) => { adminStoreState.status = event.target.value; refreshCurrentView(); });
-  scope.querySelector("#sw-store-clear")?.addEventListener("click", () => { Object.assign(adminStoreState, { query: "", status: "" }); refreshCurrentView(); });
 }
 
 async function viewAdminStores() {
   const rows = await api.adminStores();
-  const filtered = rows.filter((store) => {
-    const q = adminStoreState.query.toLocaleLowerCase("pt-BR");
-    return (!q || [store.name, store.category, store.city, store.owner?.name, store.owner?.email, String(store.id)]
-      .some((v) => String(v || "").toLocaleLowerCase("pt-BR").includes(q)))
-      && (!adminStoreState.status
-        || (adminStoreState.status === "active" ? store.active === true
-          : adminStoreState.status === "inactive" ? store.active === false
-          : adminStoreState.status === "accepting" ? store.active === true && store.accepts_orders === true
-          : adminStoreState.status === "paused" ? store.accepts_orders !== true
-          : true));
-  });
-  const stats = {
-    total: rows.length,
-    active: rows.filter((s) => s.active === true).length,
-    accepting: rows.filter((s) => s.active === true && s.accepts_orders === true).length,
-    inactive: rows.filter((s) => s.active === false).length,
-  };
-  const commission = (store) => {
-    const rate = Number(store.commission_rate || 0);
-    const percent = rate > 0 && rate <= 1 ? rate * 100 : rate;
-    return `${percent.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`;
-  };
-  return `
-    <section class="sw-admin-intro sw-panel p-3 p-md-4 mb-3">
-      <span class="sw-admin-eyebrow">MARKETPLACE · LOJISTAS</span>
-      <h2 class="h4 mb-1 mt-1">Gestão de lojas</h2>
-      <p class="text-muted small mb-0">Situação cadastral, operação de pedidos, frete e comissão de cada loja.</p>
-      <div class="row g-2 mt-2">
-        ${[["Cadastradas", stats.total], ["Ativas", stats.active], ["Aceitando pedidos", stats.accepting], ["Inativas", stats.inactive]]
-          .map(([title, value]) => `<div class="col-6 col-md"><div class="sw-admin-mini-stat"><span>${title}</span><strong>${value}</strong></div></div>`).join("")}
-      </div>
-    </section>
-    <section class="sw-panel p-3 mb-3">
-      <div class="row g-2">
-        <div class="col-12 col-md-6"><label class="form-label small" for="sw-store-search">Pesquisar loja</label><input id="sw-store-search" class="form-control" value="${escapeHtml(adminStoreState.query)}" placeholder="Nome, categoria, cidade, dono ou ID"></div>
-        <div class="col-12 col-md-4"><label class="form-label small" for="sw-store-status">Situação</label><select id="sw-store-status" class="form-select">
-          <option value="" ${!adminStoreState.status ? "selected" : ""}>Todas</option>
-          <option value="active" ${adminStoreState.status === "active" ? "selected" : ""}>Ativas</option>
-          <option value="accepting" ${adminStoreState.status === "accepting" ? "selected" : ""}>Aceitando pedidos</option>
-          <option value="paused" ${adminStoreState.status === "paused" ? "selected" : ""}>Pedidos pausados</option>
-          <option value="inactive" ${adminStoreState.status === "inactive" ? "selected" : ""}>Inativas</option>
-        </select></div>
-        <div class="col-12 col-md-2 d-flex align-items-end"><button id="sw-store-clear" class="btn btn-outline-secondary w-100">Limpar</button></div>
-      </div>
-      <p class="small text-muted mt-3 mb-2">${filtered.length} de ${rows.length} lojas</p>
-      <div class="table-responsive"><table class="table table-hover align-middle small mb-0">
-        <thead><tr><th>Loja</th><th>Dono</th><th>Local</th><th>Operação</th><th>Situação</th><th class="text-end">Ações</th></tr></thead>
-        <tbody>
-        ${filtered.map((store) => {
-          const active = store.active === true;
-          const accepting = store.accepts_orders === true;
-          const cityState = [store.city, store.state].filter(Boolean).join("/");
-          return `<tr>
-            <td><strong>${escapeHtml(store.name || "—")}</strong><div class="text-muted">${escapeHtml(store.category || "Sem categoria")} · #${Number(store.id)}</div></td>
-            <td>${escapeHtml(store.owner?.name || "—")}<div class="text-muted">${escapeHtml(store.owner?.email || "E-mail não informado")}</div></td>
-            <td>${escapeHtml(cityState || "Não informado")}<div class="text-muted">${escapeHtml(store.address || "")}</div></td>
-            <td>Frete ${money(store.delivery_fee)}<div class="text-muted">Comissão ${commission(store)}</div></td>
-            <td>${active ? '<span class="badge text-bg-success">Ativa</span>' : '<span class="badge text-bg-danger">Inativa</span>'}
-              <div class="mt-1">${accepting ? '<span class="badge text-bg-success">Pedidos abertos</span>' : '<span class="badge text-bg-secondary">Pedidos pausados</span>'}</div></td>
-            <td class="text-end text-nowrap">
-              <button class="btn btn-sm btn-outline-primary" data-action="admin-store-orders" data-id="${Number(store.id)}" data-accepts="${accepting}" ${!active ? 'disabled title="Ative a loja antes de abrir pedidos"' : ""}>${accepting ? "Pausar pedidos" : "Abrir pedidos"}</button>
-              <button class="btn btn-sm ${active ? "btn-outline-danger" : "btn-outline-success"}" data-action="admin-store-active" data-id="${Number(store.id)}" data-active="${active}">${active ? "Desativar" : "Ativar"}</button>
-            </td></tr>`;
-        }).join("") || '<tr><td colspan="6" class="text-center text-muted py-4">Nenhuma loja encontrada para os filtros selecionados.</td></tr>'}
-        </tbody></table></div>
-    </section>`;
+  const normalized = rows.map((s) => ({
+    id: s.id,
+    name: s.name,
+    owner: s.owner?.name || "—",
+    active: s.active,
+    city: s.city,
+    state: s.state,
+  }));
+  return dataTable("Lojas", normalized);
 }
 
 async function viewAdminDrivers() {
   const rows = await api.adminDrivers();
-  const filtered = rows.filter((driver) => {
-    const profile = driver.driver_profile || driver;
-    const q = adminDriverState.query.toLocaleLowerCase("pt-BR");
-    return (!q || [driver.name,driver.email,driver.phone,profile.vehicle_plate,profile.document,String(driver.id)].some(v=>String(v||"").toLocaleLowerCase("pt-BR").includes(q)))
-      && (!adminDriverState.status || (adminDriverState.status==="approved" ? profile.approved===true : adminDriverState.status==="pending" ? profile.approved!==true : adminDriverState.status==="available" ? profile.available===true : adminDriverState.status==="unavailable" ? profile.available!==true : adminDriverState.status==="inactive" ? driver.active===false : true));
-  });
-  const profiles = rows.map(driver=>driver.driver_profile||driver);
-  const stats = {
-    total: rows.length,
-    approved: profiles.filter(profile=>profile.approved===true).length,
-    waiting: profiles.filter(profile=>profile.approved!==true).length,
-    available: profiles.filter(profile=>profile.available===true).length,
-    inactive: rows.filter(driver=>driver.active===false).length
-  };
-  const label = {car:"Carro",motorcycle:"Moto",bike:"Bicicleta",van:"Van"};
-  return `
-    <section class="sw-admin-intro sw-panel p-3 p-md-4 mb-3">
-      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2"><div><span class="sw-admin-eyebrow">OPERAÇÃO LOGÍSTICA</span><h2 class="h4 mb-1 mt-1">Central de motoristas</h2><p class="text-muted small mb-0">Aprovação cadastral, disponibilidade e situação dos entregadores.</p></div>
-        <button class="btn btn-primary" id="sw-driver-create"><i class="bi bi-person-plus me-1"></i>Cadastrar motorista</button></div>
-      <div class="row g-2 mt-2">
-        ${[["Cadastrados",stats.total,"total"],["Aprovados",stats.approved,"approved"],["Aguardando aprovação",stats.waiting,"waiting"],["Disponíveis",stats.available,"available"],["Inativos",stats.inactive,"inactive"]].map(([title,value,key])=>`<div class="col-6 col-md"><div class="sw-admin-mini-stat"><span>${title}</span><strong>${value}</strong></div></div>`).join("")}
-      </div>
-    </section>
-    <section class="sw-panel p-3 mb-3">
-      <div class="row g-2"><div class="col-12 col-md-6"><label class="form-label small" for="sw-driver-search">Pesquisar motorista</label><input id="sw-driver-search" class="form-control" value="${escapeHtml(adminDriverState.query)}" placeholder="Nome, e-mail, placa, documento ou ID"></div>
-      <div class="col-12 col-md-4"><label class="form-label small" for="sw-driver-status">Situação</label><select id="sw-driver-status" class="form-select">
-        <option value="" ${!adminDriverState.status?"selected":""}>Todos</option><option value="approved" ${adminDriverState.status==="approved"?"selected":""}>Aprovados</option><option value="pending" ${adminDriverState.status==="pending"?"selected":""}>Aguardando aprovação</option><option value="available" ${adminDriverState.status==="available"?"selected":""}>Disponíveis</option><option value="unavailable" ${adminDriverState.status==="unavailable"?"selected":""}>Indisponíveis</option><option value="inactive" ${adminDriverState.status==="inactive"?"selected":""}>Inativos</option>
-      </select></div><div class="col-12 col-md-2 d-flex align-items-end"><button id="sw-driver-clear" class="btn btn-outline-secondary w-100">Limpar</button></div></div>
-      <p class="small text-muted mt-3 mb-2">${filtered.length} de ${rows.length} motoristas</p>
-      <div class="table-responsive"><table class="table table-hover align-middle small mb-0"><thead><tr><th>Motorista</th><th>Veículo</th><th>Cadastro</th><th>Disponibilidade</th><th>Conta</th><th class="text-end">Ações</th></tr></thead><tbody>
-      ${filtered.map(driver=>{const profile=driver.driver_profile||driver;const approved=profile.approved===true;const available=profile.available===true;const active=driver.active!==false;return `<tr><td><strong>${escapeHtml(driver.name||"—")}</strong><div class="text-muted">${escapeHtml(driver.email||"—")}</div><div class="text-muted">#${Number(driver.id)}</div></td><td>${escapeHtml(label[profile.vehicle_type]||profile.vehicle_type||"Não informado")}<div class="text-muted">${escapeHtml(profile.vehicle_plate||"Placa não informada")}</div></td><td>${approved?'<span class="badge text-bg-success">Aprovado</span>':'<span class="badge text-bg-warning">Pendente</span>'}</td><td>${available?'<span class="badge text-bg-success">Disponível</span>':'<span class="badge text-bg-secondary">Indisponível</span>'}</td><td>${active?'<span class="badge text-bg-success">Ativa</span>':'<span class="badge text-bg-danger">Inativa</span>'}</td><td class="text-end text-nowrap">
-        <button class="btn btn-sm ${approved?"btn-outline-warning":"btn-outline-success"}" data-action="admin-driver-approve" data-id="${Number(driver.id)}" data-approved="${approved}">${approved?"Revogar aprovação":"Aprovar"}</button>
-        <button class="btn btn-sm btn-outline-primary" data-action="admin-driver-available" data-id="${Number(driver.id)}" data-available="${available}" ${!approved||!active?"disabled title=\"Aprove e ative o cadastro antes de disponibilizar\"":""}>${available?"Tornar indisponível":"Disponibilizar"}</button>
-        <button class="btn btn-sm ${active?"btn-outline-danger":"btn-outline-success"}" data-action="admin-driver-active" data-id="${Number(driver.id)}" data-active="${active}">${active?"Desativar":"Ativar"}</button>
-      </td></tr>`}).join("") || '<tr><td colspan="6" class="text-center text-muted py-4">Nenhum motorista encontrado.</td></tr>'}
-      </tbody></table></div>
-    </section>`;
+  const normalized = rows.map((u) => ({
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    active: u.active,
+    available: u.driver_profile?.available,
+    approved: u.driver_profile?.approved,
+    vehicle: u.driver_profile?.vehicle_type,
+    plate: u.driver_profile?.vehicle_plate,
+  }));
+  return dataTable("Motoristas", normalized);
 }
 
 async function viewAdminDeliveries() {
@@ -1261,9 +899,9 @@ async function viewAdminDeliveries() {
     id: d.id,
     order_id: d.order_id,
     status: d.status,
-    driver: d.driver?.name || "Sem motorista",
-    delivery_address: formatAddress(d.delivery_address),
-    fee: money(d.delivery_fee),
+    driver: d.driver?.name,
+    delivery_address: d.delivery_address,
+    fee: d.delivery_fee,
   }));
   return dataTable("Entregas", normalized);
 }
@@ -1272,73 +910,21 @@ async function viewAdminOrders() {
   const rows = await api.adminOrders();
   return dataTable("Pedidos", rows, {
     columns: ["id", "code", "status", "payment_status", "total", "created_at"],
-    actions: (row) => `
-      <button class="btn btn-sm btn-outline-secondary" data-action="order-detail" data-id="${Number(row.id)}">Detalhes</button>
-      ${
-        row.status !== "cancelled" && row.payment_status === "pending"
-          ? `<button class="btn btn-sm btn-outline-primary" data-action="manage-payment" data-id="${Number(row.id)}" data-value="${escapeHtml(row.payment_method)}">Gerenciar pagamento</button>`
-          : ""
-      }`,
-  });
-}
-
-async function openOrderDetailModal(id) {
-  document.getElementById("sw-order-modal")?.remove();
-  document.body.insertAdjacentHTML(
-    "beforeend",
-    `<div class="modal fade" id="sw-order-modal" tabindex="-1" aria-hidden="true">
-      <div class="modal-dialog modal-lg modal-dialog-centered"><div class="modal-content">
-        <div class="modal-header"><h2 class="modal-title h5">Detalhe do pedido ${id}</h2>
-        <button class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button></div>
-        <div class="modal-body" id="sw-order-body">Carregando...</div>
-      </div></div></div>`
-  );
-  const el = document.getElementById("sw-order-modal");
-  const modal = new bootstrap.Modal(el);
-  modal.show();
-  el.addEventListener("hidden.bs.modal", () => el.remove());
-  const body = el.querySelector("#sw-order-body");
-  try {
-    const order = await api.adminOrder(id);
-    const items = (order.items || [])
-      .map(
-        (item) => `<tr><td>${escapeHtml(item.item_name)}</td>
-          <td>${escapeHtml(item.quantity)}</td>
-          <td>${money(item.unit_price)}</td>
-          <td>${money(item.total_price)}</td></tr>`
-      )
-      .join("");
-    body.innerHTML = `
-      <div class="row g-3 small">
-        <div class="col-md-6"><strong>Código:</strong> ${escapeHtml(order.code || "—")}<br>
-          <strong>Loja:</strong> ${escapeHtml(order.store_name || "Não informada")}<br>
-          <strong>Cliente:</strong> ${escapeHtml(order.customer?.name || "Não informado")}
-          ${order.customer?.email ? `(${escapeHtml(order.customer.email)})` : ""}<br>
-          <strong>Endereço:</strong> ${escapeHtml(formatAddress(order.address))}</div>
-        <div class="col-md-6"><strong>Status do pedido:</strong> ${badge(order.status)}<br>
-          <strong>Pagamento:</strong> ${badge(order.payment_status)}
-          · ${escapeHtml(paymentMethodLabel(order.payment_method))}<br>
-          <strong>Criado em:</strong> ${escapeHtml(shortDate(order.created_at))}</div>
-      </div>
-      <h3 class="h6 mt-3">Itens</h3>
-      ${
-        items
-          ? `<div class="table-responsive"><table class="table table-sm small mb-0">
-              <thead><tr><th>Item</th><th>Qtd.</th><th>Unitário</th><th>Total</th></tr></thead>
-              <tbody>${items}</tbody></table></div>`
-          : '<p class="small text-muted">Nenhum item registrado neste pedido.</p>'
+    actions: (row) => {
+      const buttons = [];
+      if (row.status !== "cancelled" && row.payment_status === "pending") {
+        buttons.push(
+          `<button class="btn btn-sm btn-outline-primary" data-action="manage-payment" data-id="${Number(row.id)}" data-value="${escapeHtml(row.payment_method)}">Gerenciar pagamento</button>`
+        );
       }
-      <dl class="row small mt-3 mb-0">
-        <dt class="col-8">Subtotal</dt><dd class="col-4 text-end">${money(order.subtotal)}</dd>
-        <dt class="col-8">Frete</dt><dd class="col-4 text-end">${money(order.delivery_fee)}</dd>
-        <dt class="col-8">Desconto</dt><dd class="col-4 text-end">${money(order.discount_amount)}</dd>
-        <dt class="col-8">Total</dt><dd class="col-4 text-end fw-bold">${money(order.total)}</dd>
-      </dl>`;
-  } catch (error) {
-    body.innerHTML = alertBox(
-      `Não foi possível carregar o detalhe do pedido: ${error.message}`
-    );
-  }
+      if (canRefund(row, session.role)) {
+        buttons.push(
+          `<button class="btn btn-sm btn-outline-warning" data-action="order-refund" data-id="${Number(row.id)}" data-code="${escapeHtml(String(row.code || row.id))}" data-total="${escapeHtml(String(row.total ?? ""))}" data-refunded="${escapeHtml(String(row.refunded_amount ?? "0"))}" data-method="${escapeHtml(String(row.payment_method || ""))}">Estornar</button>`
+        );
+      }
+      return buttons.join(" ");
+    },
+  });
 }
 
 async function viewAdminMediaAssets() {
@@ -1541,6 +1127,117 @@ function bindMediaLibrary(scope) {
 // ═══════════════════════════════════════════════════════════
 // Modais
 // ═══════════════════════════════════════════════════════════
+
+
+// Estorno total/parcial (lote 2): só admin vê o botão (canRefund) e
+// o backend exige o papel de novo. Saldo = total - já estornado;
+// offline exige motivo (registro manual com ator).
+function openRefundModal({ id, code, total, refunded, method }) {
+  const order = {
+    total,
+    refunded_amount: refunded,
+    payment_method: method,
+    payment_status: "paid",
+  };
+  const balance = refundableAmount(order);
+  const reasonRequired = refundReasonRequired(order);
+  document.getElementById("sw-refund-modal")?.remove();
+
+  document.body.insertAdjacentHTML(
+    "beforeend",
+    `<div class="modal fade" id="sw-refund-modal" tabindex="-1" aria-hidden="true"><div class="modal-dialog modal-dialog-centered"><div class="modal-content">
+    <div class="modal-header"><h2 class="modal-title h5">Estornar pedido ${escapeHtml(code)}</h2><button class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button></div>
+    <form class="modal-body" id="sw-refund-form" novalidate>
+      <p class="small text-muted">Saldo estornável: <strong>${money(balance)}</strong>${
+        Number(refunded) > 0
+          ? ` (já estornado: ${money(refunded)})`
+          : ""
+      }</p>
+      <div class="form-check mb-2">
+        <input class="form-check-input" type="radio" name="kind" id="sw-refund-total" value="total" checked>
+        <label class="form-check-label" for="sw-refund-total">Estorno total do saldo (${money(balance)})</label>
+      </div>
+      <div class="form-check mb-3">
+        <input class="form-check-input" type="radio" name="kind" id="sw-refund-partial" value="partial">
+        <label class="form-check-label" for="sw-refund-partial">Estorno parcial</label>
+      </div>
+      <label class="form-label" for="sw-refund-amount">Valor parcial (R$)</label>
+      <input id="sw-refund-amount" name="amount" type="text" inputmode="decimal" autocomplete="off" class="form-control mb-3" placeholder="Ex.: 12,50" disabled>
+      <label class="form-label" for="sw-refund-reason">Motivo${reasonRequired ? " (obrigatório em dinheiro/cartão na entrega)" : " (opcional)"}</label>
+      <input id="sw-refund-reason" name="reason" class="form-control mb-3" maxlength="255" ${reasonRequired ? "required" : ""}>
+      <label class="d-flex gap-2 mb-3"><input type="checkbox" name="confirm" required>Conferi o valor e confirmo o estorno.</label>
+      <div data-error class="text-danger mb-2" role="alert"></div>
+      <button class="btn btn-warning" type="submit">Confirmar estorno</button>
+    </form></div></div></div>`
+  );
+
+  const el = document.getElementById("sw-refund-modal");
+  const modal = new bootstrap.Modal(el);
+  modal.show();
+  el.addEventListener("hidden.bs.modal", () => el.remove());
+
+  const amountInput = el.querySelector("#sw-refund-amount");
+  attachMoneyMask(amountInput, { max: balance });
+  el.querySelectorAll('input[name="kind"]').forEach((radio) =>
+    radio.addEventListener("change", () => {
+      amountInput.disabled =
+        el.querySelector('input[name="kind"]:checked')?.value !== "partial";
+      if (!amountInput.disabled) amountInput.focus();
+    })
+  );
+
+  el.querySelector("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    const errorBox = el.querySelector("[data-error]");
+    const button = e.currentTarget.querySelector('button[type="submit"]');
+    errorBox.textContent = "";
+
+    const partial = form.get("kind") === "partial";
+    const amount = partial ? parseMoneyInput(form.get("amount")) : null;
+    const reason = String(form.get("reason") || "").trim();
+
+    if (partial) {
+      const amountError = refundAmountError(amount, order);
+      if (amountError) {
+        errorBox.textContent = amountError;
+        amountInput.focus();
+        return;
+      }
+    }
+    if (reasonRequired && !reason) {
+      errorBox.textContent =
+        "Estorno em dinheiro/cartão na entrega exige motivo.";
+      el.querySelector("#sw-refund-reason").focus();
+      return;
+    }
+    if (!form.get("confirm")) {
+      errorBox.textContent = "Marque a confirmação para estornar.";
+      return;
+    }
+
+    button.disabled = true;
+    try {
+      await api.adminRefundOrder(id, {
+        amount: partial ? amount : undefined,
+        reason: reason || undefined,
+      });
+      modal.hide();
+      toast("Estorno registrado.", "success");
+      await refreshCurrentView();
+    } catch (error) {
+      // Mensagem do backend já é pt-BR e sem detalhe do gateway;
+      // saldo atualizado, quando vier, ajuda a corrigir o valor.
+      const refundable = error?.data?.refundable_amount;
+      errorBox.textContent =
+        (error?.message || "Não foi possível estornar.") +
+        (refundable != null
+          ? ` Saldo estornável atual: ${money(refundable)}.`
+          : "");
+      button.disabled = false;
+    }
+  });
+}
 
 function openPaymentModal(id, method) {
   document.getElementById("sw-payment-modal")?.remove();
@@ -1894,11 +1591,6 @@ const VIEWS = {
 // abaixo, criando TDZ se algum dia load() fosse movido para cima.
 let currentView = "";
 let mediaSearchTerm = "";
-const adminFinanceState = { period: "30d", dateFrom: "", dateTo: "" };
-const adminUserState = { query: "", role: "", active: "" };
-const adminDriverState = { query: "", status: "" };
-const adminStoreState = { query: "", status: "" };
-const adminTxState = { page: 0, pageSize: 50, status: "", type: "", orderId: "" };
 
 async function renderCurrentView() {
   const role = session.role;
@@ -1930,11 +1622,6 @@ async function renderCurrentView() {
   bindActionButtons(body);
   bindCustomActions(body);
   bindMediaLibrary(body);
-  bindAdminTransactions(body);
-  bindAdminFinance(body);
-  bindAdminUsers(body);
-  bindAdminDrivers(body);
-  bindAdminStores(body);
 
   body.querySelector("#sw-provider-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();

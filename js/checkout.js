@@ -26,6 +26,10 @@ import {
   toast,
   refreshCartBadge,
 } from "./ui.js";
+import {
+  cardMinimumViolations,
+  cardMinimumMessage,
+} from "./regras.js";
 
 // A própria página mostra o carrinho — não gastar GET /cart para o badge.
 renderHeader("cart", { skipBadge: true });
@@ -51,6 +55,29 @@ function groupByStore(items) {
     map.get(key).items.push(item);
   }
   return [...map.values()];
+}
+
+/**
+ * Total por loja (itens + frete da loja), como o backend valida o
+ * mínimo de cartão por pedido. Cupom não entra aqui: o checkout não
+ * coleta cupom, então o backend continua sendo a palavra final.
+ */
+function storeTotals(cart) {
+  const fees = new Map(
+    (Array.isArray(cart.stores) ? cart.stores : []).map((store) => [
+      store.store_id ?? store.id,
+      Number(store.delivery_fee || 0),
+    ])
+  );
+  return groupByStore(cart.items).map((group) => ({
+    store_id: group.store_id,
+    store_name: group.store_name,
+    total:
+      group.items.reduce(
+        (sum, item) => sum + Number(item.line_total || 0),
+        0
+      ) + Number(fees.get(group.store_id) || 0),
+  }));
 }
 
 function announce(message) {
@@ -233,6 +260,20 @@ function bindCheckoutForm(cart, allowedMethods) {
   const form = document.getElementById("sw-form");
   if (!form) return;
 
+  const totals = storeTotals(cart);
+  const violations = cardMinimumViolations(totals);
+  const methodSelect = form.elements.payment_method;
+  const hint = document.getElementById("sw-card-minimum-hint");
+  const updateHint = () => {
+    if (!hint) return;
+    hint.textContent =
+      methodSelect?.value === "card_online" && violations.length
+        ? cardMinimumMessage(violations, money)
+        : "";
+  };
+  methodSelect?.addEventListener("change", updateHint);
+  updateHint();
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
 
@@ -252,6 +293,19 @@ function bindCheckoutForm(cart, allowedMethods) {
       toast("Forma de pagamento indisponível. Atualize a página.", "danger");
       button.disabled = false;
       button.innerHTML = original;
+      return;
+    }
+
+    // Mínimo de cartão por loja validado ANTES de criar pedidos ou
+    // reservar estoque (lote 2); sem cobrança parcial depois.
+    if (method === "card_online" && violations.length) {
+      const message = cardMinimumMessage(violations, money);
+      toast(message, "warning");
+      announce(message);
+      updateHint();
+      button.disabled = false;
+      button.innerHTML = original;
+      methodSelect?.focus();
       return;
     }
 

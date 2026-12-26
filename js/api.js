@@ -105,11 +105,14 @@ export const session = {
 // ═══════════════════════════════════════════════════════════
 
 export class ApiError extends Error {
-  constructor(message, status, code = null) {
+  constructor(message, status, code = null, data = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    // Corpo estruturado do erro (ex.: refundable_amount, minimum_amount),
+    // sem expor detalhe interno do gateway na mensagem.
+    this.data = data;
   }
 }
 
@@ -129,20 +132,12 @@ async function parse(response) {
   }
 
   if (!response.ok) {
-    const raw =
+    const message =
       data?.error ||
       data?.message ||
       data?.detail ||
-      "";
-    // Nunca exibir detalhe técnico cru (JSON do gateway, HTTP, ambiente)
-    // ao cliente; o backend já manda mensagem amigável, isto é a rede
-    // de segurança para respostas antigas ou inesperadas.
-    const message =
-      typeof raw === "string" && raw && !/[{}[\]]/.test(raw) &&
-      !/sandbox|invalid_value/i.test(raw)
-        ? raw
-        : "Não foi possível concluir a solicitação. Tente novamente ou pague com Pix.";
-    throw new ApiError(message, response.status, data?.code || null);
+      `Falha na requisição (${response.status})`;
+    throw new ApiError(message, response.status, data?.code || null, data);
   }
 
   return data;
@@ -387,13 +382,11 @@ export const api = {
 
   // Rotas individuais permanecem disponíveis para compatibilidade
   // com cobranças legadas já emitidas; novos pedidos usam o checkout acima.
-  createPayment: (id, cpf_cnpj, order_ids) =>
+  createPayment: (id, cpf_cnpj) =>
     request(`/payments/orders/${id}`, {
       method: "POST",
       auth: true,
-      // order_ids: lote completo do carrinho, para o backend validar o
-      // valor mínimo por pedido antes de gerar qualquer cobrança.
-      body: { cpf_cnpj, order_ids },
+      body: { cpf_cnpj },
       timeout: PAYMENT_CREATE_TIMEOUT_MS,
     }),
 
@@ -537,11 +530,14 @@ export const api = {
   driverAcceptDelivery: (id) =>
     request(`/driver/deliveries/${id}/accept`, { method: "POST", auth: true }),
 
-  driverUpdateDelivery: (id, status) =>
+  // extra: { cash_received: true } na conclusão de entrega offline
+  // não paga (lote 1: sem isso o backend responde 409
+  // cash_confirmation_required).
+  driverUpdateDelivery: (id, status, extra = {}) =>
     request(`/driver/deliveries/${id}`, {
       method: "PATCH",
       auth: true,
-      body: { status },
+      body: { status, ...extra },
     }),
 
   // ─── Admin ────────────────────────────────────────
@@ -557,6 +553,22 @@ export const api = {
       method: "POST",
       auth: true,
       body: { external_id },
+    }),
+
+  // Estorno total/parcial (lote 2, só admin). Sem amount = saldo
+  // restante. Idempotency-Key evita estorno duplicado em retry.
+  adminRefundOrder: (id, { amount, reason } = {}) =>
+    request(`/admin/orders/${id}/refund`, {
+      method: "POST",
+      auth: true,
+      timeout: PAYMENT_CREATE_TIMEOUT_MS,
+      body: {
+        ...(amount != null ? { amount } : {}),
+        ...(reason ? { reason } : {}),
+        idempotency_key:
+          globalThis.crypto?.randomUUID?.() ||
+          `refund-${id}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      },
     }),
 
   adminCancelPayment: (id) =>
@@ -609,9 +621,6 @@ export const api = {
   adminUsers: (params = {}) =>
     request(`/admin/users${withQuery(params)}`, { auth: true }),
 
-  adminUpdateUser: (id, payload) =>
-    request(`/admin/users/${id}`, { method: "PATCH", auth: true, body: payload }),
-
   adminCreateDriver: (payload) =>
     request("/admin/drivers", { method: "POST", auth: true, body: payload }),
 
@@ -626,8 +635,6 @@ export const api = {
 
   adminOrders: (params = {}) =>
     request(`/admin/orders${withQuery(params)}`, { auth: true }),
-
-  adminOrder: (id) => request(`/admin/orders/${id}`, { auth: true }),
 
   adminDeliveries: (params = {}) =>
     request(`/admin/deliveries${withQuery(params)}`, { auth: true }),
