@@ -1,6 +1,7 @@
 /* SyncroWay — pagamento consolidado: um QR Pix para todos os pedidos do checkout. */
 import { api, session } from "./api.js";
 import { renderHeader, renderFooter, money, escapeHtml, toast, alertBox } from "./ui.js";
+import { checkoutStateMessage, DEAD_CHARGE_STATES } from "./regras.js";
 
 renderHeader();
 renderFooter();
@@ -117,12 +118,26 @@ function showCheckout(checkout, qr) {
 
   if (checkout.state !== "pending") {
     stopPolling();
-    setMessage(
-      checkout.state === "unknown"
-        ? "A criação do pagamento ficou inconclusiva. Não gere outro Pix; solicite conciliação ao suporte."
-        : `O checkout está com status: ${checkout.state}. Entre em contato com o suporte se precisar de ajuda.`,
-      "warning"
-    );
+    const message = checkoutStateMessage(checkout.state);
+    announce(message);
+    // Cobrança morta (expirada/vencida/cancelada/recusada): o retry
+    // substitui a cobrança no backend, então oferecer nova geração
+    // em vez de beco sem saída. Inconclusivo/revisão não reemite.
+    const resumeIds = DEAD_CHARGE_STATES.has(checkout.state)
+      ? (checkout.orders || [])
+          .map((order) => Number(order.id))
+          .filter((id) => Number.isSafeInteger(id) && id > 0)
+      : [];
+    host.innerHTML = `
+      <section class="sw-panel p-4">
+        ${alertBox(message, "warning")}
+        ${
+          resumeIds.length
+            ? `<a class="btn btn-primary mt-3" href="./pagamento.html?method=pix&ids=${resumeIds.join(",")}">Gerar nova cobrança Pix</a>
+               <a class="btn btn-link mt-3" href="./painel.html">Ver meus pedidos</a>`
+            : `<a class="btn btn-link mt-3" href="./painel.html">Ver meus pedidos</a>`
+        }
+      </section>`;
     return;
   }
 
@@ -215,36 +230,16 @@ async function initCardOnline() {
     return;
   }
   if (orders.some((order) => order.payment_method !== "card_online" ||
-      !["pending", "processing"].includes(order.payment_status))) {
+      !["pending", "processing", "failed", "refused", "expired", "overdue"].includes(order.payment_status) ||
+      ["cancelled", "delivered", "completed"].includes(order.status))) {
     setMessage("Os pedidos selecionados não estão pendentes para cartão online.", "warning");
     return;
   }
   const total = orders.reduce((sum, order) => sum + Number(order.total ?? order.total_amount ?? 0), 0);
-  // Valor mínimo do Asaas por cobrança de cartão: como é uma cobrança
-  // por pedido/loja, a regra vale por pedido, não pelo total. Pré-valida
-  // o lote inteiro para não gerar cobranças parciais; o backend repete
-  // a mesma validação antes de chamar o gateway.
-  const CARD_MINIMUM = 20;
-  const belowMinimum = orders.filter(
-    (order) => Number(order.total ?? order.total_amount ?? 0) < CARD_MINIMUM);
-  if (belowMinimum.length) {
-    const details = belowMinimum.map((order) => {
-      const amount = Number(order.total ?? order.total_amount ?? 0);
-      return `o pedido ${escapeHtml(String(order.code || order.id))} está em ${money(amount)} (faltam ${money(CARD_MINIMUM - amount)})`;
-    }).join("; ");
-    host.innerHTML = `
-    <section class="sw-panel p-3 p-md-4">
-      <h1 class="h5">Pagamento com cartão online</h1>
-      ${alertBox(`O cartão online exige valor mínimo de ${money(CARD_MINIMUM)} por pedido, pois é gerada uma cobrança por loja: ${details}. Adicione itens dessa loja ou pague com Pix.`, "warning")}
-      <div class="d-flex justify-content-between"><strong>Total</strong><strong>${money(total)}</strong></div>
-    </section>`;
-    announce("Um ou mais pedidos estão abaixo do valor mínimo do cartão online.");
-    return;
-  }
   host.innerHTML = `
     <section class="sw-panel p-3 p-md-4">
       <h1 class="h5">Pagamento com cartão online</h1>
-      <p class="text-muted">O pagamento será concluído em ambiente seguro do Asaas. Para carrinhos com mais de uma loja, será gerada uma cobrança por pedido, com valor mínimo de ${money(CARD_MINIMUM)} por pedido.</p>
+      <p class="text-muted">O pagamento será concluído em ambiente seguro do Asaas. Para carrinhos com mais de uma loja, será gerada uma cobrança por pedido.</p>
       <div class="d-flex justify-content-between mb-3"><strong>Total</strong><strong>${money(total)}</strong></div>
       <form id="sw-card-form">
         <label class="form-label" for="sw-card-cpf">CPF/CNPJ do pagador</label>
@@ -271,7 +266,7 @@ async function initCardOnline() {
     try {
       const links = [];
       for (const order of orders) {
-        let payment = await api.createPayment(order.id, cpf, orderIds);
+        let payment = await api.createPayment(order.id, cpf);
         if (!payment?.invoice_url && !payment?.payment?.invoice_url) {
           payment = await api.payment(order.id);
         }
@@ -326,7 +321,9 @@ async function init() {
   }
   try {
     const orders = await Promise.all(orderIds.map((id) => api.order(id)));
-    if (orders.some((order) => order.payment_method !== "pix" || order.payment_status !== "pending")) {
+    if (orders.some((order) => order.payment_method !== "pix" ||
+        !["pending", "failed", "refused", "expired", "overdue"].includes(order.payment_status) ||
+        ["cancelled", "delivered", "completed"].includes(order.status))) {
       setMessage("Todos os pedidos devem estar pendentes e selecionados para pagamento via Pix.", "warning");
       return;
     }
