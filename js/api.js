@@ -132,10 +132,19 @@ async function parse(response) {
   }
 
   if (!response.ok) {
+    // Contrato de erro: { error: "<code>", message: "<pt-BR>", ... }.
+    // O code vai para ApiError.code (nunca para a tela); a message
+    // pt-BR é o texto exibido. Respostas antigas com error em texto
+    // livre continuam funcionando.
+    const code =
+      data?.code ||
+      (typeof data?.error === "string" && /^[a-z][a-z0-9_]*$/.test(data.error)
+        ? data.error
+        : null);
     const raw =
-      data?.error ||
       data?.message ||
       data?.detail ||
+      (code ? "" : data?.error) ||
       "";
     // Nunca exibir detalhe técnico cru (JSON do gateway, HTTP, ambiente)
     // ao cliente; o backend já manda mensagem amigável, isto é a rede
@@ -145,7 +154,7 @@ async function parse(response) {
       !/sandbox|invalid_value/i.test(raw)
         ? raw
         : "Não foi possível concluir a solicitação. Tente novamente ou pague com Pix.";
-    throw new ApiError(message, response.status, data?.code || null, data);
+    throw new ApiError(message, response.status, code, data);
   }
 
   return data;
@@ -414,6 +423,17 @@ export const api = {
 
   cancelOrder: (id) =>
     request(`/orders/${id}/cancel`, { method: "POST", auth: true }),
+
+  // Troca de método de pagamento de pedido já criado e não pago
+  // (pix | card_online | cash), sem cancelar/refazer. Sucesso:
+  // { payment_method, orders }; recusa: 409 { error: code, message }.
+  changePaymentMethod: (id, payment_method) =>
+    request(`/orders/${id}/payment-method`, {
+      method: "POST",
+      auth: true,
+      body: { payment_method },
+      timeout: PAYMENT_TIMEOUT_MS,
+    }),
 
   orders: () => request("/orders", { auth: true }),
   order: (id) => request(`/orders/${id}`, { auth: true }),

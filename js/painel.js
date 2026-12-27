@@ -52,6 +52,7 @@ import {
   parseMoneyInput,
   canCustomerCancel,
   canResumePayment,
+  canSwitchPaymentMethod,
 } from "./regras.js";
 
 renderHeader("panel");
@@ -518,6 +519,12 @@ async function viewCustomerOrders() {
       if (canResumePayment(row)) {
         const resume = ["failed", "refused", "expired", "overdue"].includes(row.payment_status);
         buttons.push(`<a class="btn btn-sm btn-outline-primary" href="./pagamento.html?method=${encodeURIComponent(row.payment_method)}&ids=${Number(row.id)}">${resume ? "Retomar pagamento" : "Pagar"}</a>`);
+      }
+      // Pedido pendente não pago (inclusive dinheiro na entrega):
+      // troca de método na página de pagamento, sem cancelar/refazer.
+      // Pago/cancelado/entregue não ganha a ação.
+      if (canSwitchPaymentMethod(row)) {
+        buttons.push(`<a class="btn btn-sm btn-outline-primary" href="./pagamento.html?method=${encodeURIComponent(row.payment_method)}&ids=${Number(row.id)}">Trocar método de pagamento</a>`);
       }
       if (canCustomerCancel(row)) {
         buttons.push(`<button class="btn btn-sm btn-outline-danger" data-action="order-cancel" data-id="${Number(row.id)}">Cancelar pedido</button>`);

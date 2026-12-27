@@ -92,7 +92,7 @@ test('payment page uses one consolidated PIX checkout for selected orders', asyn
   assert.ok(checkout.includes('pagamento.html?method='));
   assert.ok(checkout.includes('result.order ? [result.order]'));
   assert.ok(!payment.includes('renderBoletoContent'));
-  assert.ok(payment.includes('initCardOnline'));
+  assert.ok(payment.includes('showCardOnline'));
   assert.ok(payment.includes('api.createPayment(order.id, cpf, orderIds)'));
   // Valor mínimo de R$ 20 por pedido no cartão, pré-validado no lote
   // (nunca no Pix consolidado, que aceita qualquer valor).
