@@ -1,7 +1,15 @@
 /* SyncroWay — pagamento consolidado: um QR Pix para todos os pedidos do checkout. */
 import { api, session } from "./api.js";
 import { renderHeader, renderFooter, money, escapeHtml, toast, alertBox } from "./ui.js";
-import { checkoutStateMessage, DEAD_CHARGE_STATES } from "./regras.js";
+import {
+  checkoutStateMessage,
+  DEAD_CHARGE_STATES,
+  CARD_MINIMUM_AMOUNT,
+  cardMinimumMessage,
+  orderCardMinimumViolations,
+  isCardMinimumError,
+  cardMinimumViolationsFromError,
+} from "./regras.js";
 
 renderHeader();
 renderFooter();
@@ -42,27 +50,6 @@ function schedulePolling() {
 
 function showOrders(orders) {
   const total = orders.reduce((sum, order) => sum + Number(order.total ?? order.total_amount ?? 0), 0);
-  // Valor mínimo do Asaas por cobrança de cartão: como é uma cobrança
-  // por pedido/loja, a regra vale por pedido, não pelo total. Pré-valida
-  // o lote inteiro para não gerar cobranças parciais; o backend repete
-  // a mesma validação antes de chamar o gateway.
-  const CARD_MINIMUM = 20;
-  const belowMinimum = orders.filter(
-    (order) => Number(order.total ?? order.total_amount ?? 0) < CARD_MINIMUM);
-  if (belowMinimum.length) {
-    const details = belowMinimum.map((order) => {
-      const amount = Number(order.total ?? order.total_amount ?? 0);
-      return `o pedido ${escapeHtml(String(order.code || order.id))} está em ${money(amount)} (faltam ${money(CARD_MINIMUM - amount)})`;
-    }).join("; ");
-    host.innerHTML = `
-    <section class="sw-panel p-3 p-md-4">
-      <h1 class="h5">Pagamento com cartão online</h1>
-      ${alertBox(`O cartão online exige valor mínimo de ${money(CARD_MINIMUM)} por pedido, pois é gerada uma cobrança por loja: ${details}. Adicione itens dessa loja ou pague com Pix.`, "warning")}
-      <div class="d-flex justify-content-between"><strong>Total</strong><strong>${money(total)}</strong></div>
-    </section>`;
-    announce("Um ou mais pedidos estão abaixo do valor mínimo do cartão online.");
-    return;
-  }
   host.innerHTML = `
     <section class="sw-panel p-3 p-md-4">
       <h1 class="h5 mb-2">Pagamento Pix consolidado</h1>
@@ -234,6 +221,36 @@ function safeAsaasInvoice(value) {
   } catch { return ""; }
 }
 
+function showCardMinimumPanel(orders, violations) {
+  const message = cardMinimumMessage(violations, money);
+  announce(message);
+  host.innerHTML = `
+    <section class="sw-panel p-3 p-md-4">
+      <h1 class="h5">Pagamento com cartão online</h1>
+      ${alertBox(message, "warning")}
+      <p class="small text-muted">Nenhuma cobrança foi gerada. Para pagar com Pix, cancele este pedido e refaça a compra escolhendo Pix — o estoque é liberado na hora.</p>
+      <div class="d-grid gap-2">
+        <button type="button" class="btn btn-primary btn-lg" id="sw-min-pix">Cancelar e refazer com Pix</button>
+        <a class="btn btn-outline-primary btn-lg" href="./painel.html">Ver meus pedidos</a>
+        <button type="button" class="btn btn-outline-secondary btn-lg" id="sw-min-cancel">Cancelar pedido</button>
+      </div>
+    </section>`;
+  const cancelAll = async (redirect) => {
+    if (busy) return;
+    if (!window.confirm("Cancelar o(s) pedido(s)? O estoque volta para a loja.")) return;
+    busy = true;
+    try {
+      for (const order of orders) await api.cancelOrder(order.id);
+      toast("Pedido(s) cancelado(s).", "success");
+      window.location.href = redirect;
+    } catch (error) {
+      toast(error?.message || "Não foi possível cancelar.", "danger");
+    } finally { busy = false; }
+  };
+  document.getElementById("sw-min-pix")?.addEventListener("click", () => cancelAll("./index.html"));
+  document.getElementById("sw-min-cancel")?.addEventListener("click", () => cancelAll("./painel.html"));
+}
+
 async function initCardOnline() {
   if (session.role !== "customer") {
     setMessage("Entre como cliente para acessar seus pagamentos.", "info");
@@ -257,10 +274,17 @@ async function initCardOnline() {
     return;
   }
   const total = orders.reduce((sum, order) => sum + Number(order.total ?? order.total_amount ?? 0), 0);
+  // Reavaliação antes do Asaas: pedido abaixo do mínimo não gera
+  // cobrança; oferece Pix (cancelar e refazer), pedidos ou cancelar.
+  const violations = orderCardMinimumViolations(orders);
+  if (violations.length) {
+    showCardMinimumPanel(orders, violations);
+    return;
+  }
   host.innerHTML = `
     <section class="sw-panel p-3 p-md-4">
       <h1 class="h5">Pagamento com cartão online</h1>
-      <p class="text-muted">O pagamento será concluído em ambiente seguro do Asaas. Para carrinhos com mais de uma loja, será gerada uma cobrança por pedido, com valor mínimo de ${money(CARD_MINIMUM)} por pedido.</p>
+      <p class="text-muted">O pagamento será concluído em ambiente seguro do Asaas. Para carrinhos com mais de uma loja, será gerada uma cobrança por pedido, com valor mínimo de ${money(CARD_MINIMUM_AMOUNT)} por pedido.</p>
       <div class="d-flex justify-content-between mb-3"><strong>Total</strong><strong>${money(total)}</strong></div>
       <form id="sw-card-form">
         <label class="form-label" for="sw-card-cpf">CPF/CNPJ do pagador</label>
@@ -314,6 +338,11 @@ async function initCardOnline() {
       form.remove();
       announce("Cobranças seguras geradas. Conclua o pagamento no Asaas.");
     } catch (error) {
+      if (isCardMinimumError(error)) {
+        const fromError = cardMinimumViolationsFromError(error);
+        showCardMinimumPanel(orders, fromError.length ? fromError : orderCardMinimumViolations(orders));
+        return;
+      }
       toast(error?.message || "Não foi possível preparar o pagamento.", "danger");
       button.disabled = false;
       button.textContent = "Tentar novamente";

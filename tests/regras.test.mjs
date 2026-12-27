@@ -17,6 +17,9 @@ import {
   canResumePayment,
   cardMinimumViolations,
   cardMinimumMessage,
+  orderCardMinimumViolations,
+  isCardMinimumError,
+  cardMinimumViolationsFromError,
 } from '../js/regras.js';
 
 const brl = (v) => `R$ ${Number(v).toFixed(2).replace('.', ',')}`;
@@ -193,7 +196,7 @@ test('regressão PR #23: admin completo e contratos antigos preservados', async 
   // Erro do gateway continua sanitizado; lote validado antes de cobrar.
   assert.ok(api.includes('sandbox|invalid_value'));
   assert.ok(api.includes('body: { cpf_cnpj, order_ids }'));
-  assert.ok(pagamento.includes('CARD_MINIMUM = 20'));
+  assert.ok(pagamento.includes('CARD_MINIMUM_AMOUNT'));
   assert.ok(pagamento.includes('api.createPayment(order.id, cpf, orderIds)'));
 });
 
@@ -202,4 +205,51 @@ test('sitemap só lista rotas que existem', async () => {
   for (const dead of ['/categorias','/lojas','/servicos','/produto</loc>'])
     assert.ok(!sitemap.includes(dead), dead);
   assert.ok(sitemap.includes('https://syncroway.com.br/</loc>'));
+});
+
+test('reavaliação checkout: faltam, Pix, cancelar e erro do backend', async () => {
+  const checkout = await readFile('js/checkout.js', 'utf8');
+  const pagamento = await readFile('js/pagamento.js', 'utf8');
+
+  // Valor que falta por loja (ex.: R$ 12,49 -> faltam R$ 7,51).
+  const [v] = cardMinimumViolations([{ store_name: 'Loja A', total: 12.49 }]);
+  assert.equal(v.missing_amount, 7.51);
+  assert.match(cardMinimumMessage([v], brl), /faltam R\$ 7,51/);
+  // Acima do mínimo segue normal.
+  assert.equal(cardMinimumViolations([{ total: 20 }, { total: 99 }]).length, 0);
+
+  // Painel com ações grandes antes de criar pedido/cobrança.
+  for (const label of ['Pagar com Pix', 'Adicionar itens', 'Cancelar'])
+    assert.ok(checkout.includes(label), label);
+  assert.ok(checkout.includes('btn-lg'));
+  assert.ok(checkout.includes('id="sw-card-minimum-panel"'));
+  assert.ok(checkout.includes('id="sw-card-minimum-hint"'));
+  // Trocar para Pix não cria pedido duplicado: só muda o método e submete.
+  assert.ok(checkout.includes('methodSelect.value = "pix"'));
+  assert.ok(checkout.indexOf('showPanel(violations)') <
+    checkout.indexOf('api.checkout(payload)'));
+  // Cancelar só fecha o painel (nenhuma chamada de criação).
+  assert.ok(checkout.includes("data-action=\"cancel\""));
+
+  // Erro estruturado do backend tratado igual (corrida/preço mudou).
+  const err = { code: 'card_minimum_not_met', data: { code: 'card_minimum_not_met',
+    orders: [{ store_name: 'Loja A', code: 'SW1', amount: '12.49', missing_amount: '7.51' }] } };
+  assert.equal(isCardMinimumError(err), true);
+  assert.equal(isCardMinimumError(new Error('x')), false);
+  const [fromErr] = cardMinimumViolationsFromError(err);
+  assert.equal(fromErr.total, 12.49);
+  assert.equal(fromErr.missing_amount, 7.51);
+  assert.ok(checkout.includes('isCardMinimumError(error)'));
+  assert.ok(pagamento.includes('isCardMinimumError(error)'));
+
+  // Pagamento: pré-valida pedidos antes de gerar cobrança e oferece saída.
+  const [ov] = orderCardMinimumViolations([{ id: 1, code: 'SW1', total: 12.49 }]);
+  assert.equal(ov.missing_amount, 7.51);
+  assert.ok(pagamento.includes('orderCardMinimumViolations(orders)'));
+  assert.ok(pagamento.indexOf('orderCardMinimumViolations(orders)') <
+    pagamento.indexOf('api.createPayment'));
+  assert.ok(pagamento.includes('Cancelar e refazer com Pix'));
+  assert.ok(pagamento.includes('api.cancelOrder(order.id)'));
+  // Pix abaixo de R$ 20 não é bloqueado pelo mínimo do cartão.
+  assert.ok(!pagamento.includes('belowMinimum'));
 });

@@ -276,9 +276,44 @@ export function canResumePayment(order) {
  * frete. Devolve os grupos abaixo do mínimo (vazio = ok).
  */
 export function cardMinimumViolations(groups, minimum = CARD_MINIMUM_AMOUNT) {
-  return (groups || []).filter(
-    (group) => cents(group?.total) < cents(minimum)
+  return (groups || [])
+    .filter((group) => cents(group?.total) < cents(minimum))
+    .map((group) => ({
+      ...group,
+      total: cents(group.total),
+      missing_amount: cents(minimum - cents(group.total)),
+    }));
+}
+
+/** Pedidos já criados abaixo do mínimo (página de pagamento). */
+export function orderCardMinimumViolations(orders) {
+  return cardMinimumViolations(
+    (orders || []).map((order) => ({
+      store_name: order.store_name || order.code || `pedido ${order.id}`,
+      code: order.code,
+      order_id: order.id,
+      total: order.total ?? order.total_amount ?? 0,
+    }))
   );
+}
+
+/** Erro estruturado do backend (corrida/preço mudou após a pré-validação). */
+export function isCardMinimumError(error) {
+  return error?.code === "card_minimum_not_met" ||
+    error?.data?.code === "card_minimum_not_met";
+}
+
+export function cardMinimumViolationsFromError(error) {
+  const orders = error?.data?.orders;
+  if (!Array.isArray(orders) || !orders.length) return [];
+  return orders.map((item) => ({
+    store_name: item.store_name || item.code || "loja",
+    code: item.code,
+    total: cents(item.amount ?? item.total),
+    missing_amount: cents(
+      item.missing_amount ?? CARD_MINIMUM_AMOUNT - cents(item.amount ?? item.total)
+    ),
+  }));
 }
 
 export function cardMinimumMessage(violations, formatMoney) {
@@ -286,7 +321,8 @@ export function cardMinimumMessage(violations, formatMoney) {
   const details = violations
     .map(
       (group) =>
-        `${group.store_name || "loja"}: ${fmt(group.total)}`
+        `${group.store_name || "loja"}: ${fmt(group.total)} ` +
+        `(faltam ${fmt(group.missing_amount ?? CARD_MINIMUM_AMOUNT - group.total)})`
     )
     .join("; ");
   return (
