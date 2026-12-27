@@ -299,21 +299,30 @@ export function orderCardMinimumViolations(orders) {
 
 /** Erro estruturado do backend (corrida/preço mudou após a pré-validação). */
 export function isCardMinimumError(error) {
+  // Contrato atual: 409 { error: code, message: pt-BR, ...detalhes }.
+  // Formas antigas ({ code }) continuam aceitas.
   return error?.code === "card_minimum_not_met" ||
-    error?.data?.code === "card_minimum_not_met";
+    error?.data?.code === "card_minimum_not_met" ||
+    error?.data?.error === "card_minimum_not_met";
 }
 
 export function cardMinimumViolationsFromError(error) {
-  const orders = error?.data?.orders;
+  const orders = error?.data?.orders ||
+    error?.data?.details?.orders ||
+    error?.data?.violations;
   if (!Array.isArray(orders) || !orders.length) return [];
-  return orders.map((item) => ({
-    store_name: item.store_name || item.code || "loja",
-    code: item.code,
-    total: cents(item.amount ?? item.total),
-    missing_amount: cents(
-      item.missing_amount ?? CARD_MINIMUM_AMOUNT - cents(item.amount ?? item.total)
-    ),
-  }));
+  return orders.map((item) => {
+    const total = cents(item.amount ?? item.total ?? item.order_total);
+    return {
+      store_name: item.store_name || item.code || "loja",
+      code: item.code,
+      order_id: item.order_id ?? item.id,
+      total,
+      missing_amount: cents(
+        item.missing_amount ?? item.missing ?? CARD_MINIMUM_AMOUNT - total
+      ),
+    };
+  });
 }
 
 export function cardMinimumMessage(violations, formatMoney) {
@@ -328,6 +337,174 @@ export function cardMinimumMessage(violations, formatMoney) {
   return (
     `Cartão online exige no mínimo ${fmt(CARD_MINIMUM_AMOUNT)} por pedido, ` +
     `pois é gerada uma cobrança por loja (${details}). ` +
-    "Adicione itens dessa loja ou pague com Pix."
+    "Escolha Pix ou dinheiro na entrega para concluir sem o mínimo do cartão."
   );
+}
+
+// ─── Troca de método de pagamento (pedido já criado, não pago) ──
+
+/** Métodos que o endpoint de troca aceita como destino. */
+export const SWITCHABLE_PAYMENT_METHODS = ["pix", "card_online", "cash"];
+
+export const SWITCH_METHOD_LABEL = {
+  pix: "Pix",
+  card_online: "Cartão online",
+  cash: "Dinheiro na entrega",
+  card_on_delivery: "Cartão na entrega",
+};
+
+export function switchMethodLabel(method) {
+  return SWITCH_METHOD_LABEL[method] || "Não informado";
+}
+
+const SWITCHABLE_PAYMENT_STATUSES = new Set([
+  "pending",
+  "failed",
+  "refused",
+  "expired",
+  "overdue",
+]);
+
+/**
+ * Troca só para pedido vivo e não pago: nunca pago, cancelado,
+ * entregue/concluído, em rota (motorista já saiu esperando o método
+ * atual) ou com cobrança em processamento/revisão (risco de dupla
+ * cobrança). O backend continua sendo a palavra final (409 pt-BR).
+ */
+export function canSwitchPaymentMethod(order) {
+  return (
+    CANCELLABLE_STATUSES.has(order?.status) &&
+    SWITCHABLE_PAYMENT_STATUSES.has(order?.payment_status) &&
+    [...SWITCHABLE_PAYMENT_METHODS, "card_on_delivery"].includes(
+      order?.payment_method
+    )
+  );
+}
+
+/**
+ * Destinos oferecidos: métodos habilitados na config pública
+ * (payment_methods; online só com Asaas ligado, como no checkout),
+ * sem o método atual. Sem config (falha de leitura), oferece todos
+ * e deixa o backend recusar com 409 pt-BR se algo estiver desligado.
+ */
+export function availableSwitchMethods(currentMethod, cfg) {
+  const published = Array.isArray(cfg?.payment_methods)
+    ? cfg.payment_methods
+    : null;
+  return SWITCHABLE_PAYMENT_METHODS.filter((method) => {
+    if (method === currentMethod) return false;
+    if (!published) return true;
+    if (!published.includes(method)) return false;
+    return method === "cash" || Boolean(cfg.asaas_enabled);
+  });
+}
+
+/** Fluxo que a página de pagamento segue após a troca. */
+export function paymentFlowForMethod(method) {
+  if (method === "pix") return "pix-consolidated";
+  if (method === "card_online") return "card-link";
+  if (method === "cash" || method === "card_on_delivery") {
+    return "cash-confirmation";
+  }
+  return null;
+}
+
+/**
+ * Mensagem pt-BR de um erro de troca. Mínimo do cartão usa os
+ * detalhes por pedido (valor e faltante); demais 409 usam a
+ * message pt-BR do backend; código cru nunca aparece para o cliente.
+ */
+export function paymentSwitchErrorMessage(error, formatMoney) {
+  if (isCardMinimumError(error)) {
+    const violations = cardMinimumViolationsFromError(error);
+    if (violations.length) return cardMinimumMessage(violations, formatMoney);
+    const backendMessage = error?.data?.message || error?.message;
+    if (backendMessage && backendMessage !== "card_minimum_not_met") {
+      return backendMessage;
+    }
+    const fmt = formatMoney || ((v) => `R$ ${Number(v).toFixed(2)}`);
+    return (
+      `Cartão online exige no mínimo ${fmt(CARD_MINIMUM_AMOUNT)} por pedido. ` +
+      "Escolha Pix ou dinheiro na entrega para concluir sem o mínimo do cartão."
+    );
+  }
+  const message = error?.data?.message || error?.message || "";
+  if (message && !/^[a-z][a-z0-9_]*$/.test(message) && !/[{}[\]]/.test(message)) {
+    return message;
+  }
+  return "Não foi possível trocar o método de pagamento agora. Tente novamente ou fale com o suporte.";
+}
+
+/**
+ * Orquestra a troca de um lote de pedidos (um POST por pedido, em
+ * sequência). Garantias:
+ * • clique duplo/chamada concorrente reaproveita a mesma promessa —
+ *   nenhum pedido é trocado (nem cobrado) duas vezes;
+ * • trocar para cartão abaixo do mínimo nem chama o backend;
+ * • pedido que já está no método destino é pulado (retry após
+ *   falha parcial só tenta os que faltam);
+ * • em erro, `error.switchedOrderIds` lista o que já trocou e os
+ *   objetos de pedido refletem o método novo dos concluídos.
+ */
+export function createPaymentMethodSwitcher({ switchMethod }) {
+  let inFlight = null;
+
+  async function run(orders, method) {
+    if (!SWITCHABLE_PAYMENT_METHODS.includes(method)) {
+      throw new Error("Método de pagamento indisponível para troca.");
+    }
+    if (method === "card_online") {
+      const violations = orderCardMinimumViolations(orders);
+      if (violations.length) {
+        const error = new Error(cardMinimumMessage(violations));
+        error.code = "card_minimum_not_met";
+        error.data = {
+          error: "card_minimum_not_met",
+          orders: violations.map((violation) => ({
+            store_name: violation.store_name,
+            code: violation.code,
+            order_id: violation.order_id,
+            amount: violation.total,
+            missing_amount: violation.missing_amount,
+          })),
+        };
+        throw error;
+      }
+    }
+    const switchedOrderIds = [];
+    let lastResult = null;
+    try {
+      for (const order of orders) {
+        if (order.payment_method === method) continue;
+        lastResult = await switchMethod(order.id, method);
+        order.payment_method = lastResult?.payment_method || method;
+        switchedOrderIds.push(order.id);
+        // O backend devolve os pedidos atualizados; reflete nos
+        // objetos locais sem substituir a lista da tela.
+        for (const updated of lastResult?.orders || []) {
+          const local = orders.find((item) => Number(item.id) === Number(updated.id));
+          if (local && updated.payment_method) {
+            local.payment_method = updated.payment_method;
+          }
+        }
+      }
+    } catch (error) {
+      error.switchedOrderIds = switchedOrderIds;
+      throw error;
+    }
+    return { payment_method: method, orders, switchedOrderIds, result: lastResult };
+  }
+
+  return {
+    get busy() {
+      return Boolean(inFlight);
+    },
+    switchOrders(orders, method) {
+      if (inFlight) return inFlight;
+      inFlight = run(orders, method).finally(() => {
+        inFlight = null;
+      });
+      return inFlight;
+    },
+  };
 }

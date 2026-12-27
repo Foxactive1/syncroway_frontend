@@ -248,7 +248,11 @@ test('reavaliação checkout: faltam, Pix, cancelar e erro do backend', async ()
   assert.ok(pagamento.includes('orderCardMinimumViolations(orders)'));
   assert.ok(pagamento.indexOf('orderCardMinimumViolations(orders)') <
     pagamento.indexOf('api.createPayment'));
-  assert.ok(pagamento.includes('Cancelar e refazer com Pix'));
+  // Pedido já criado: "Pagar com Pix" troca o método pelo endpoint,
+  // sem cancelar/refazer; cancelar é opção separada.
+  assert.ok(pagamento.includes('Pagar com Pix'));
+  assert.ok(!pagamento.includes('Cancelar e refazer com Pix'));
+  assert.ok(pagamento.includes('changePaymentMethod'));
   assert.ok(pagamento.includes('api.cancelOrder(order.id)'));
   // Pix abaixo de R$ 20 não é bloqueado pelo mínimo do cartão.
   assert.ok(!pagamento.includes('belowMinimum'));
