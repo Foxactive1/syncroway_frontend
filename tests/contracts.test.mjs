@@ -94,10 +94,11 @@ test('payment page uses one consolidated PIX checkout for selected orders', asyn
   assert.ok(!payment.includes('renderBoletoContent'));
   assert.ok(payment.includes('initCardOnline'));
   assert.ok(payment.includes('api.createPayment(order.id, cpf, orderIds)'));
-  // Valor mínimo de R$ 20 por pedido no cartão, pré-validado no lote.
-  assert.ok(payment.includes('CARD_MINIMUM = 20'));
-  assert.ok(payment.includes('belowMinimum'));
-  assert.ok(payment.includes('valor mínimo de'));
+  // Valor mínimo de R$ 20 por pedido no cartão, pré-validado no lote
+  // (nunca no Pix consolidado, que aceita qualquer valor).
+  assert.ok(payment.includes('CARD_MINIMUM_AMOUNT'));
+  assert.ok(payment.includes('orderCardMinimumViolations(orders)'));
+  assert.ok(!payment.includes('belowMinimum'));
   assert.ok(api.includes('order_ids'));
   // Erro cru do gateway nunca é exibido ao cliente.
   assert.ok(api.includes('invalid_value'));

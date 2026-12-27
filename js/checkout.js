@@ -29,6 +29,8 @@ import {
 import {
   cardMinimumViolations,
   cardMinimumMessage,
+  isCardMinimumError,
+  cardMinimumViolationsFromError,
 } from "./regras.js";
 
 // A própria página mostra o carrinho — não gastar GET /cart para o badge.
@@ -162,6 +164,11 @@ function render(cart, cfg = {}) {
           </div>
 
           <div class="col-12">
+            <p id="sw-card-minimum-hint" class="small text-warning-emphasis mb-0" role="status"></p>
+            <div id="sw-card-minimum-panel"></div>
+          </div>
+
+          <div class="col-12">
             <label class="form-label small" for="sw-notes">
               Observações (opcional)
             </label>
@@ -264,12 +271,45 @@ function bindCheckoutForm(cart, allowedMethods) {
   const violations = cardMinimumViolations(totals);
   const methodSelect = form.elements.payment_method;
   const hint = document.getElementById("sw-card-minimum-hint");
+  const panel = document.getElementById("sw-card-minimum-panel");
+  const pixAllowed = allowedMethods.includes("pix");
+
+  // Reavaliação antes do Asaas: abaixo do mínimo não cria pedido nem
+  // cobrança; o cliente escolhe Pix, adicionar itens ou cancelar.
+  const hidePanel = () => { if (panel) panel.innerHTML = ""; };
+  const showPanel = (currentViolations) => {
+    if (!panel || !currentViolations.length) return;
+    const message = cardMinimumMessage(currentViolations, money);
+    announce(message);
+    panel.innerHTML = `
+      <div class="alert alert-warning mt-2" role="alert">
+        <p class="mb-2">${escapeHtml(message)}</p>
+        <div class="d-grid gap-2">
+          ${pixAllowed ? `<button type="button" class="btn btn-primary btn-lg" data-action="pix">Pagar com Pix</button>` : ""}
+          <a class="btn btn-outline-primary btn-lg" href="./carrinho.html">Adicionar itens</a>
+          <button type="button" class="btn btn-outline-secondary btn-lg" data-action="cancel">Cancelar</button>
+        </div>
+      </div>`;
+    panel.querySelector('[data-action="pix"]')?.addEventListener("click", () => {
+      // Troca o método e segue o fluxo Pix normal, sem pedido duplicado:
+      // nenhum pedido foi criado ainda nesta etapa.
+      methodSelect.value = "pix";
+      hidePanel();
+      if (hint) hint.textContent = "";
+      form.requestSubmit();
+    });
+    panel.querySelector('[data-action="cancel"]')?.addEventListener("click", () => {
+      hidePanel();
+      methodSelect?.focus();
+    });
+    panel.querySelector('[data-action="pix"]')?.focus();
+  };
+
   const updateHint = () => {
-    if (!hint) return;
-    hint.textContent =
-      methodSelect?.value === "card_online" && violations.length
-        ? cardMinimumMessage(violations, money)
-        : "";
+    const blocked = methodSelect?.value === "card_online" && violations.length;
+    if (hint) hint.textContent = blocked ? cardMinimumMessage(violations, money) : "";
+    if (blocked) showPanel(violations);
+    else hidePanel();
   };
   methodSelect?.addEventListener("change", updateHint);
   updateHint();
@@ -299,13 +339,9 @@ function bindCheckoutForm(cart, allowedMethods) {
     // Mínimo de cartão por loja validado ANTES de criar pedidos ou
     // reservar estoque (lote 2); sem cobrança parcial depois.
     if (method === "card_online" && violations.length) {
-      const message = cardMinimumMessage(violations, money);
-      toast(message, "warning");
-      announce(message);
-      updateHint();
+      showPanel(violations);
       button.disabled = false;
       button.innerHTML = original;
-      methodSelect?.focus();
       return;
     }
 
@@ -348,6 +384,15 @@ function bindCheckoutForm(cart, allowedMethods) {
         return;
       }
 
+      if (isCardMinimumError(error)) {
+        // Corrida/preço mudou: backend recusou sem criar pedido (422).
+        // Mesma reavaliação: Pix, adicionar itens ou cancelar.
+        const fromError = cardMinimumViolationsFromError(error);
+        showPanel(fromError.length ? fromError : violations);
+        button.disabled = false;
+        button.innerHTML = original;
+        return;
+      }
       toast(error.message || "Erro ao finalizar pedido.", "danger");
       button.disabled = false;
       button.innerHTML = original;
